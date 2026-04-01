@@ -4,7 +4,6 @@ import { instructionHandlers } from "./instructions/instructionHandlers";
 import { Opcodes } from "./instructions/opcodes";
 import { ExitReason, ExitReasonType, InterpreterState } from "./types";
 import { skip } from "./utils/skip";
-import { isValidationEnabled, capturePreState, validatePostState, dumpLastValidations } from "./debug/instructionValidator";
 
 const ExitReasonTypeName = [
   "Continue", "Halt", "Panic", "OutOfGas", "PageFault", "HostCall",
@@ -57,7 +56,7 @@ function stringifyExit(e?: ExitReason): string {
  */
 export function executeSingleStep(state: InterpreterState): InterpreterState {
   if (state.exit?.type !== ExitReasonType.Continue) return state; // Explicit enum comparison
-  if (state.gas <= 0n) return { ...state, exit: { type: ExitReasonType.OutOfGas } }
+  if (state.gas < 0n) return { ...state, exit: { type: ExitReasonType.OutOfGas } }
 
   // --- DEBUG: before decode/exec ---
   const DBG = process.env.DEBUG_STEP === "1";
@@ -229,7 +228,7 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
 
   // --- Charge base gas for this instruction ---
   let gasAfterBase = state.gas - GAS_PER_INSTRUCTION;
-  if (gasAfterBase <= 0n) {
+  if (gasAfterBase < 0n) {
     const next: InterpreterState = {
       ...state,
       gas: 0n,
@@ -258,11 +257,13 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
   // Capture pre-state for validation if enabled
   const operands = instr.operands ?? [];
   const numOperands = operands.map(o => typeof o === 'bigint' ? o : (o instanceof Uint8Array ? 0 : Number(o)));
-  const validation = isValidationEnabled()
-    ? capturePreState(stateForHandler, instr.opcode, numOperands)
-    : null;
+  
 
   const newState = handler(stateForHandler, operands);
+
+  if (newState.exit?.type === ExitReasonType.HostCall && instr.length !== undefined) {
+    newState.exit.detail = instr.length;
+  }
 
   if (process.env.DEBUG_VM === "1" && instr.opcode === Opcodes.sbrk) {
     const ns = newState.registers;
@@ -271,15 +272,6 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
     );
   }
 
-  // Validate post-state if enabled
-  if (validation) {
-    try {
-      validatePostState(validation, newState);
-    } catch (e) {
-      dumpLastValidations(20);
-      throw e;
-    }
-  }
 
   if (process.env.DEBUG_VM === "1" && state.pc === 12646) {
     console.log(`[TRACE-12646] PC=12646 Regs: ${newState.registers.map(r => `0x${r.toString(16)}`).join(', ')}`);
@@ -317,6 +309,7 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
       );
     }
   }
+
 
   if (process.env.DEBUG_VM === "1") {
     // Deep dive: function jumped to from ~17501 (pc≈10659).
@@ -391,7 +384,7 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
   }
 
   // Normalize OutOfGas if gas went <= 0 while still "continuing".
-  if (newState.gas <= 0n && newState.exit.type === ExitReasonType.Continue) {
+  if (newState.gas < 0n && newState.exit.type === ExitReasonType.Continue) {
     newState.gas = 0n;
     newState.exit = { type: ExitReasonType.OutOfGas };
   }

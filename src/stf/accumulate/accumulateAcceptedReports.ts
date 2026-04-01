@@ -21,7 +21,8 @@ export async function accumulateAcceptedReports(
   state: AccumulateState,
   acceptedReports: ReadyRecord[],
   blockGasLimit: Gas,
-  slot: number
+  slot: number,
+  entropy?: Uint8Array,
 ): Promise<{
   updatedPostState: AccumulateState;
   accumulatedOutputs: AccumulateEphemeral[];
@@ -78,7 +79,8 @@ export async function accumulateAcceptedReports(
       serviceId,
       agg.items,             // All work items for this service
       blockGasLimit,
-      agg.reportContexts     // Per-item report contexts (aligned with items)
+      agg.reportContexts,    // Per-item report contexts (aligned with items)
+      entropy,               // 32-byte entropy for FETCH sel=1
     );
 
     outputs.push(ep);

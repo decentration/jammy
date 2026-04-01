@@ -8,8 +8,9 @@ import { getMergedXs, getStagedOnly } from "../accumulate/helpers";
 export const infoHandler: HostCallHandler = (s, _id, env) => {
   const rawId = BigInt.asUintN(64, s.registers[7]);
   const dest = Number(s.registers[8]); // destination offset (o)
-  const reqF = Number(s.registers[11] ?? 0n);   // (f)
-  const reqL = Number(s.registers[12] ?? 0n);   // (l)
+  // 0.7.2: offset register changed from r11 to r9, length from r12 to r10
+  const reqF = Number(s.registers[9] ?? 0n);   // (f) offset into vector
+  const reqL = Number(s.registers[10] ?? 0n);  // (l) requested length
 
   // branching for (a)
   const xsId = env.acc?.allocator?.env?.currentServiceId;
@@ -33,7 +34,6 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
     // wehn v is empty, write nothing to memory
     const r = s.registers.slice();
     r[7] = NONE;
-    r[6] = 0n; // conformance ABI: clear error register on success (even for NONE)
     return { state: { ...s, registers: r }, ok: true };
   }
 
@@ -42,6 +42,7 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
   const vLength = v.length;
   if (process.env.JAM_DEBUG_INFO === "1") {
     console.log(`[infoHandler] vLength=${vLength} expected=80 hasCustomEncoder=${!!env.encodeInfo}`);
+    console.log(`[infoHandler] bytes=${Buffer.from(v).toString('hex')}`);
   }
 
   const f = Math.min(reqF, vLength);
@@ -57,12 +58,9 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
     s1 = next;
   }
 
-  // r7 ← vLength, r9 ← f, r10 ← l (GP #480 v0.7.2)
+  // GP v0.7.2: only r7 ← |v| (vector length), no other registers modified
   const r = s1.registers.slice();
   r[7] = BigInt(vLength);
-  r[9] = BigInt(f);   // GP #480: output clamped offset
-  r[10] = BigInt(l);  // GP #480: output clamped length
-  r[6] = 0n; // conformance ABI: clear error register on success
   return { state: { ...s1, registers: r }, ok: true };
 };
 

@@ -6,73 +6,84 @@ import { HostCallHandler, ServiceAccount } from "../../types";
 import { getMergedXs, getStagedOnly, stageAccount, stageTombstone } from "./helpers";
 
 // ΩJ – eject (selector 21)
-// 0.7.1
+// 0.7.2
 //
 // INPUTS:
-//   r7 = (d) candidate service id to eject (must NOT be the current service)
+//   [d, o] = φ7,8
+//   r7 = (d) candidate service ID to eject
 //   r8 = (o) pointer to 32-byte hash (h)
+//
 // DERIVED:
-//   h = μ[o..o+32) memory read from o and o+32; panic if unmapped
-//   d = (xe)d[d] if d != xs and service exists, else panic. 
-//       - (xe)d[d] is the candidate service account if d != current service id
-//   l = max(81, d.o) − 81 (we model d.o via ServiceAccount.coresOffset)
+//   h = µ[o..o+32) memory read from o and o+32; panic if unmapped
+//   d = (xe)d[d]          — candidate service account
+//   l = max(81, d_o) - 81 — preimage lookup length
+//   s' = xs except s'_b = (xs)_b + d_b
+//
 // GATES:
-//   WHO if d = ∇ OR d.c != E32(xs) (same rootCodeHash required)
-//   HUH if d.i != 2 OR (h,l) ∉ d.l  (we model d.i as optional `status`, default 2;
-//                                    we model d.l via lookupStorage keyed by (h,l))
-//   OK if d.l[h,l] = [x,y] and y < t − D 
-// EFFECT:
-//   s' = xs except s'_b = xs.b + d.b
-//   (xe)d  := (xe)d \ { d } ∪ { (xs ↦ s') } 
-//     - (xe)d  := (xe)d means the service account mapping in the accumulator env
-//     - \ { d } is removal of the candidate service id (d) from the mapping
-//     - ∪ { (xs ↦ s') } is addition of the updated current service id (xs) with new balance
-
-// in this persistence model, we cannot delete a service id, so we zero out d.balance.
+//   h = ∇                          -> PANIC (memory fault)
+//   d = ∇ ∨ d_c ≠ E₃₂(xs)        -> WHO
+//   d_i ≠ 2 ∨ (h,l) ∉ d_l        -> HUH
+//   d_l[h,l] = [x,y], y < t − D   -> OK
+//   otherwise                      -> HUH
+//
+// EFFECT (on OK):
+//   (xe)d ∖ {d} ∪ {xs ↦ s'}  — remove d, update xs balance
 const EJECT_DELAY = BigInt(D);
-
 export const ejectHandler: HostCallHandler = (s, _id, env) => {
-  const ejectId = BigInt.asUintN(64, s.registers[7]); // (d) candidate service id to ejec
-  const off = Number(s.registers[8]);                 // (o) pointer to 32-byte hash (h)
+  const ejectId = BigInt.asUintN(64, s.registers[7]); // d — candidate service ID
+  const off = Number(s.registers[8]);                 // o — pointer to 32-byte hash h
 
-  // read 32 byte hash h from memory
+  // DERIVED: h = µ[o..o+32]
   const { bytes: h, state: s1 } = readBytes(s, off, HASH_BYTES);
   if (!h) return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
 
   const xe = env.acc?.allocator?.env!;
-  const currentServiceId = xe.currentServiceId ?? SVC_ID;  
+  const currentServiceId = xe.currentServiceId ?? SVC_ID;
   const xs = getMergedXs(env); // merged (staged over committed)
   if (!xs) return finish(s1, WHO);
 
-  // candidate service must exist.
+  // GATE: d = ∇ (cannot eject self)
   if (ejectId === currentServiceId) return finish(s1, WHO);
+
+  // DERIVED: d = (xe)d[d] — candidate must exist
   const dService = getStagedOnly(env, ejectId);
   if (!dService) return finish(s1, WHO);
 
-  if (dService.rootCodeHash !== xs.rootCodeHash) return finish(s1, WHO);
+  // GATE: candidate's code hash must equal current service ID
+  // encoded as 4-byte little-endian, zero-padded to 32 bytes (GP B.7)
+  const expectedCodeHash = new Uint8Array(32);
+  const sid = Number(currentServiceId & 0xFFFFFFFFn);
+  expectedCodeHash[0] = sid & 0xFF;
+  expectedCodeHash[1] = (sid >> 8) & 0xFF;
+  expectedCodeHash[2] = (sid >> 16) & 0xFF;
+  expectedCodeHash[3] = (sid >> 24) & 0xFF;
 
-  // l = max(81, d.o) − 81 ; d.o via coresOffset (default 81 -> l=0).
-  const dOff = dService.coresOffset ?? 81;
-  const l = Math.max(81, dOff) - 81; //(l) 
+  // Convert to bigint using same BE convention as rootCodeHash
+  const expectedAsBigInt = BigInt('0x' + Buffer.from(expectedCodeHash).toString('hex'));
 
-  const role = xe.designationEntries?.get(ejectId)?.role ?? 2;
-  if (role !== 2) return finish(s1, HUH);
+  if (dService.rootCodeHash !== expectedAsBigInt) {
+    return finish(s1, WHO);
+  }
 
-  // (h,l) is element of d.l gate:
+  // GATE: di != 2 -> HUH — storage items count must equal 2 (eq 9.8)
+  const di = dService.storageItems ?? 0;
+  if (di !== 2) return finish(s1, HUH);
+
+  // DERIVED: l = max(81, do) - 81
+  const dOff = Number(dService.storedOctets ?? 81n);
+  const l = Math.max(81, dOff) - 81;
+
+  // GATE: (h,l) ∉ dl -> HUH — preimage must exist in lookup
   const hHex = Buffer.from(h).toString("hex");
   const tuple = dService.ledger?.get(hHex)?.get(l);
+  if (!tuple || tuple.length < 16) return finish(s1, HUH);
 
-  // if no tuple or malformed, (h,l) not element of d.l
-  if (!tuple || tuple.length < 16)  return finish(s1, HUH);
-
-  const x = readU64LE(tuple, 0);  // unused, but decoded for completeness
+  // GATE: dl[h,l] = [x,y], y < t − D -> OK, otherwise -> HUH
   const y = readU64LE(tuple, 8);
-
-  // y < t − D gate
   const t = env.now?.() ?? 0n;
   if (!(y < (t - EJECT_DELAY))) return finish(s1, HUH);
 
-  // s' = xs except s'_b = xs.b + d.b
+  // EFFECT: s' = xs except s'_b = (xs)_b + d_b
   const newXs: ServiceAccount = { ...xs, balance: xs.balance + dService.balance };
 
   stageAccount(env, currentServiceId, newXs);

@@ -1,12 +1,6 @@
 import { GAS_HOST_CALL } from "../consts";
 import { InterpreterState, ExitReasonType } from "../types";
 import { OK, WHAT, NONE, OOB } from "./consts";
-import {
-  isHostTraceEnabled,
-  dumpHostCallEntry,
-  dumpHostCallExit,
-  recordHostCallTrace
-} from "../debug/hostCallTracer";
 import { fetchHandler } from "./handlers/general/fetchHandler";
 import { lookupHandler } from "./handlers/general/lookupHandler";
 import { readHandler } from "./handlers/general/readHandler";
@@ -80,8 +74,7 @@ const unknownHandler: HostCallHandler = (state, id, env) => {
 }
 
 // LOG (ΩZ) - selector 100 - JIP-1
-// Log host call for debug. Per JIP-1 it must have no effect on machine state.
-// However, conformance services may expect r6 (error code) to be cleared on success.
+// Log host call for debug. 0.7.2: returns WHAT in r7
 const logHandler: HostCallHandler = (state, id, env) => {
 
   const r7 = Number(state.registers[7] & 0xFFFFFFFFn);
@@ -120,10 +113,8 @@ const logHandler: HostCallHandler = (state, id, env) => {
     }
   }
 
-  // Conformance service ABI: clear r6 on success.
   const registers = state.registers.slice();
-  registers[6] = 0n;
-  registers[7] = OK;
+  registers[7] = WHAT; // GP v0.7.2: LOG returns WHAT 
   return { state: { ...state, registers }, ok: true };
 }
 
@@ -175,7 +166,7 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
   if (state.exit?.type !== ExitReasonType.HostCall || state.exit.id === undefined)
     return state;
 
-  // Increment host call counter for gas overhead calculation (g=10, B.5)
+  // Increment host call counter
   env.incrementHostCallCount?.();
 
   const selector = Number(state.exit.id);
@@ -184,6 +175,13 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
   const DBG = process.env.JAM_DEBUG_HOST === "1";
   const TRACE_LOCK_HOST =
     process.env.JAM_TRACE_POSTLOCK_HOST === "1" && state.pc >= 17225;
+
+  // Charge g=10 gas per host call INSIDE PVM gas counter (GP B.15)
+  const GAS_HOST_CALL = 10n;
+  if (state.gas < GAS_HOST_CALL) {
+    return { ...state, exit: { type: ExitReasonType.OutOfGas } };
+  }
+  state = { ...state, gas: state.gas - GAS_HOST_CALL };
 
   // input logging
   const r7 = state.registers[7];
@@ -199,8 +197,6 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
     console.log(`[host:in]   r11=0x${r11.toString(16)} r12=0x${r12.toString(16)}`);
   }
 
-  // Full state dump if JAM_DEBUG_HOST=1
-  dumpHostCallEntry(state, selector, handlerName);
 
   const handler = HostCallHandlers[selector] ?? unknownHandler;
   const { state: s1, ok } = handler(state, BigInt(selector), env);
@@ -223,28 +219,16 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
     if (r7Out === OOB) console.log(`[host:out]   r7=OOB (out of bounds)`);
   }
 
-  // Full state dump and trace recording if JAM_DEBUG_HOST=1
-  dumpHostCallExit(s1, selector, handlerName, ok);
-  recordHostCallTrace(state, selector, handlerName, s1, ok);
 
-  // Advance PC past ecalli instruction (length from exit.detail, fallback=3)
+  // Advance PC past ecalli instruction using bitmask-based length from exit.detail.
+  // The fallthrough 0x01 byte (if present) is a separate instruction that the
+  // PVM loop will execute naturally, charging 1 gas via executeSingleStep.
   const ecalliLength = typeof state.exit?.detail === 'number' ? state.exit.detail : 3;
-  let newPc = s1.pc + ecalliLength;
-
-  // SDK pads ecalli with fallthrough (0x01); skip it and charge 1 gas (except bootstrap service)
-  const currentServiceId = env.acc?.allocator?.env?.currentServiceId;
-  const isBootstrapService = currentServiceId === 0n || currentServiceId === BigInt(0);
-
-  let fallthroughGasCharge = 0n;
-  if (!isBootstrapService && s1.code?.[newPc] === 0x01) {
-    newPc += 1;
-    fallthroughGasCharge = 1n;
-  }
+  const newPc = s1.pc + ecalliLength;
 
   const s2 = {
     ...s1,
     pc: newPc,
-    gas: s1.gas - fallthroughGasCharge,
   };
 
   if (ok && (!s2.exit || s2.exit.type === ExitReasonType.HostCall)) {

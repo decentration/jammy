@@ -35,6 +35,9 @@ export interface RunBlobOpts {
 
   // Initial instruction counter (pc) for ΨM (Graypaper A.8 / A.44).
   entryPoint?: bigint;
+
+  // If true, skip parseProgramContainer — blob is already the inner PVM format
+  skipContainerParsing?: boolean;
 }
 
 const ExitReasonTypeName = [
@@ -57,31 +60,52 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
 
   let workingBlob = blob;
   const firstByte = blob[0];
-  // Check if first byte looks like metadata length 
-  if (firstByte > 10 && firstByte < 200 && blob.length > firstByte + 1) {
-    // Check if somewhere in the metadata there's a recognizable service name pattern
-    const possibleMeta = blob.slice(0, Math.min(firstByte + 1, 50));
-    const metaStr = String.fromCharCode(...Array.from(possibleMeta).filter(b => b >= 0x20 && b <= 0x7e));
-    const hasServiceName = metaStr.includes("jam") || metaStr.includes("test") || metaStr.includes("service");
-    if (hasServiceName) {
-      if (DBG) console.log("runBlob: stripping metadata prefix of", firstByte, "bytes");
-      workingBlob = blob.slice(firstByte + 1);
-    }
-  }
+  let parts: ReturnType<typeof parseProgramContainer> = null;
 
-  // Try parsing as A.38 program container first
-  // If succeed use the extracted code; otherwise treat as raw blob
-  const parts = (() => { try { return parseProgramContainer(workingBlob); } catch { return null; } })();
-  const innerBlob = parts?.code ?? workingBlob;
-  if (DBG && parts) console.log("runBlob: extracted code from A.38 container, code length:", parts.code.length);
+  let innerBlob: Uint8Array;
+
+  if (opts.skipContainerParsing) {
+    // Blob is already the inner PVM format — do not re-parse
+    innerBlob = blob;
+    if (DBG) console.log("runBlob: skipContainerParsing=true, using blob directly");
+  } else {
+    // Try parsing as A.38 program container first on the RAW blob
+    // If the raw blob is already a valid container, do NOT strip any metadata
+    const rawParts = (() => { try { return parseProgramContainer(blob); } catch { return null; } })();
+
+    if (!rawParts) {
+      // Only try metadata stripping if raw blob is NOT a valid A.38 container
+      if (firstByte > 10 && firstByte < 200 && blob.length > firstByte + 1) {
+        const possibleMeta = blob.slice(0, Math.min(firstByte + 1, 50));
+        const metaStr = String.fromCharCode(...Array.from(possibleMeta).filter(b => b >= 0x20 && b <= 0x7e));
+        const hasServiceName = metaStr.includes("jam") || metaStr.includes("test") || metaStr.includes("service");
+        if (hasServiceName) {
+          if (DBG) console.log("runBlob: stripping metadata prefix of", firstByte, "bytes");
+          workingBlob = blob.slice(firstByte + 1);
+        }
+      }
+    }
+
+    // Try parsing as A.38 program container
+    // If succeed use the extracted code; otherwise treat as raw blob
+    parts = rawParts ?? (() => { try { return parseProgramContainer(workingBlob); } catch { return null; } })();
+    innerBlob = parts?.code ?? workingBlob;
+    if (DBG && parts) console.log("runBlob: extracted code from A.38 container, code length:", parts.code.length);
+  }
 
   const { jumpTable, jumpEntryLength, jumpEntries, instructionData, opcodeBitmask } = deblob(innerBlob);
 
   if (DBG || process.env.DEBUG_BITMASK) {
     console.log('[runBlob] Instruction data length:', instructionData.length);
-    console.log('[runBlob] Bytes at instructionData[19280-19290]:',
-      Array.from(instructionData.slice(19280, 19291)).map(b => '0x' + b.toString(16).padStart(2, '0')).join(' ')
-    );
+    // Print bitmask for region 102830-102870
+    console.log('[runBlob] Bitmask bits 102830-102870:');
+    for (let pos = 102830; pos <= 102870; pos++) {
+      const byteIdx = Math.floor(pos / 8);
+      const bitIdx = pos % 8;
+      const isSet = ((opcodeBitmask[byteIdx] ?? 0) >> bitIdx) & 1;
+      const instr = instructionData[pos];
+      console.log(`  pos ${pos}: ${isSet ? 'OPCODE' : 'operand'} byte=0x${instr?.toString(16).padStart(2,'0') ?? 'XX'}`);
+    }
   }
 
   const env = opts.env ?? makeHostEnv();
@@ -144,23 +168,30 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // program bytes (instructionData)
 
   const heapStartPage = HEAP_START >>> 12;
-  const heapEndPage = HEAP_END >>> 12;  // Use HEAP_END, not MEM_SIZE, to leave unmapped regions
+  // fix: Only map pages up to heapPointer (sbrk boundary), NOT heapEnd.
+  // GP A.7 + instruction 101 (sbrk): pages beyond the initial heap pointer are
+  // inaccessible until sbrk makes them writable. Pre-mapping the full heap
+  // would let accesses beyond the sbrk boundary succeed instead of page-faulting.
+  const HEAP_PTR = opts.heapPointer ?? HEAP_START;
+  const sbrkBoundaryPage = ((HEAP_PTR + ZP - 1) >>> 12);  // page-aligned ceiling of heapPointer
 
   if (opts.mapPlan?.length) {
     if (DBG) console.log("[runBlob] Using mapPlan:", opts.mapPlan);
     for (const { from, to, read, write } of opts.mapPlan) {
       mapPages(pageTable, from, to, { read, write });
     }
-    // Ensure code pages are readable even if mapPlan omitted them.
-    const codePages = (instructionData.length + ZP - 1) >>> 12;
-    mapPages(pageTable, 0, codePages, { read: true, write: false });
-    // Map heap pages up to heapEnd only
-    mapPages(pageTable, heapStartPage, heapEndPage, { read: true, write: true });
+    // Heap pages up to sbrk boundary only — pages beyond are allocated by sbrk  
+    if (sbrkBoundaryPage > heapStartPage) {
+      mapPages(pageTable, heapStartPage, sbrkBoundaryPage, { read: true, write: true });
+    }
   } else {
     const codePages = (instructionData.length + ZP - 1) >>> 12;
     mapPages(pageTable, 0, codePages, { read: true, write: false });
 
-    mapPages(pageTable, heapStartPage, heapEndPage, { read: true, write: true });
+    // For non-SPI programs (no mapPlan), still restrict to sbrk boundary
+    if (sbrkBoundaryPage > heapStartPage) {
+      mapPages(pageTable, heapStartPage, sbrkBoundaryPage, { read: true, write: true });
+    }
   }
 
   if (process.env.JAM_DEBUG_PAGETABLE0 === "1") {
@@ -172,7 +203,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // Calculate stack bounds based on program's stackSizeBytes (A.42 stack layout)
   // Go reference: stack_address := uint32(0xFFFFFFFF) - 2*Z_Z - Z_I - p_s + 1
   //               stack_address_end := stack_address + p_s
-  const programStackSize = opts.stackSizeBytes ?? STACK_SIZE; // Use program's stack size or default
+  const programStackSize = opts.stackSizeBytes ?? parts?.stackSizeBytes ?? STACK_SIZE; // Use program's stack size or default
   const U32 = 0x100000000; // 2^32
   const ZZ_BYTES = 0x10000;      // 65536
   const ZI_CONST = 0x1000000; // 16777216 (ZI)
@@ -345,6 +376,8 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     },
   };
 
+
+
   if (debugSeedStack && state.context?.stackBand) {
     const { off, bytes } = debugSeedStack;
     state.context.stackBand.set(bytes, off);
@@ -362,12 +395,23 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   const GAS_PER_STEP = 1n; // GP A.5
   let stepCount = 0;
   const dbgProgress = process.env.JAM_DEBUG_PROGRESS === "1";
+  const traceFile = process.env.JAM_TRACE_FILE === "1";
+  const traceLines: string[] = [];
+
+  // PVM execution loop
   while (state.exit?.type === ExitReasonType.Continue && state.gas > 0n) {
     if (dbgProgress && (stepCount % 5000 === 0)) {
       console.log(`[runBlob] step=${stepCount} pc=${state.pc} gas=${state.gas.toString()}`);
     }
     if (process.env.JAM_TRACE_VM === "1") {
       console.log(`[TRACE] step=${stepCount} pc=${state.pc} heap=${state.context?.heapPointer} gas=${state.gas}`);
+    }
+    // Dense trace for debugging
+    if (process.env.JAM_DENSE_TRACE === "1") {
+      const r = state.registers;
+      const opByte = instructionData[state.pc] ?? 0;
+      const regStr = r.map(v => (v & 0xFFFFFFFFn).toString(16)).join('\t');
+      traceLines.push(`${stepCount}\t${state.pc}\t${state.gas}\t${regStr}`);
     }
     stepCount++;
     state = executeSingleStep(state);
@@ -376,9 +420,21 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
 
     if (state.exit?.type === ExitReasonType.HostCall) {
       // console.log("[run] Host call detected, dispatching...", String(state.exit.id)); 
-
+      if (process.env.JAM_TRACE_HOSTCALLS === "1") {
+        const regs = state.registers;
+        console.log(`[HC-TRACE] hostCall at step=${stepCount} pc=${state.pc} id=${state.exit.id} gas=${state.gas}`);
+        console.log(`[HC-REGS]  r0-6: ${regs.slice(0, 7).map((r, i) => `r${i}=0x${(r & 0xFFFFFFFFn).toString(16)}`).join(' ')}`);
+        console.log(`[HC-REGS]  r7-12: ${regs.slice(7, 13).map((r, i) => `r${i + 7}=0x${(r & 0xFFFFFFFFn).toString(16)}`).join(' ')}`);
+      }
 
       state = host(state, env);
+      
+      if (process.env.JAM_TRACE_HOSTCALLS === "1") {
+        const regs = state.registers;
+        console.log(`[HC-POST]  pc=${state.pc} gas=${state.gas} exit=${ExitReasonType[state.exit?.type ?? 0]}`);
+        console.log(`[HC-POST]  r0-6: ${regs.slice(0, 7).map((r, i) => `r${i}=0x${(r & 0xFFFFFFFFn).toString(16)}`).join(' ')}`);
+        console.log(`[HC-POST]  r7-12: ${regs.slice(7, 13).map((r, i) => `r${i + 7}=0x${(r & 0xFFFFFFFFn).toString(16)}`).join(' ')}`);
+      }
       // console.log("[run] after dispatch: exit=", ExitReasonType[state.exit?.type ?? 0], "pc=", state.pc);
       continue;
     }
@@ -387,6 +443,13 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // Log final execution stats
   if (process.env.JAM_DEBUG_GAS === "1") {
     console.log(`[runBlob:done] steps=${stepCount} gasRemaining=${state.gas.toString()} gasUsed=${(initialGas - state.gas).toString()}`);
+  }
+
+  if ((traceFile || process.env.JAM_DENSE_TRACE === "1") && traceLines.length > 0) {
+    const fs = require('fs');
+    const traceFilePath = process.env.JAM_DENSE_TRACE === "1" ? `/tmp/jammy_trace.tsv` : `/tmp/pvm_trace_${stepCount}.txt`;
+    fs.writeFileSync(traceFilePath, traceLines.join('\n'));
+    console.log(`[runBlob] trace written to ${traceFilePath} (${traceLines.length} lines)`);
   }
 
   // If gas hit zero but exit never flipped, normalize to OutOfGas.

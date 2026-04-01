@@ -9,7 +9,7 @@ import { gatherAccumulatableReports } from "./gatherAccumulatableReports";
 import { Gas, ServicesStatisticsMapEntry } from "../../types";
 import { coerceU64 } from "../../codecs";
 import { applyIntermediateChanges } from "./applyIntermediateChanges";
-import { BS, BI } from "../../risc-pvm/interpreter/host/consts"; // Protocol overhead gas fees per GP 12.24
+import { computeAccumulateOk } from "./utils/computeAccumulateOk";
 
 
 export const J = (v: any) =>
@@ -115,7 +115,8 @@ export async function applyAccumulateStf(
       postState,
       acceptedReports,
       blockGasLimit,
-      slot
+      slot,
+      postState.entropy
     );
 
     // Per-service stats from actual gas
@@ -137,43 +138,12 @@ export async function applyAccumulateStf(
         continue;
       }
 
-      // Protocol overhead per B.5 spec:
-      // - BS (100): Base setup cost per invocation
-      // - BI (10): Per work item cost
-      // - g (10): Per host call cost (not charged inside PVM)
-      // - Storage write overhead: write(4) + key_length per write
-      const numStorageWrites = br.storageWrites?.length ?? 0;
-      const numInserts = br.storageInsertCount ?? 0;
-      const bytesDelta = br.storageValueBytesDelta ?? 0;
-      const uniqueKeys = br.uniqueKeysWritten ?? 0;
-      const isInsertCase = numInserts > 0;
-      const hostCallCount = br.hostCallCount ?? 0;
 
-      // Base overhead: BS + BI, plus extra BI for multi-item state serialization
-      const multiItemOverhead = itemCount > 1 ? BigInt(BI) : 0n;
-      const baseCost = BigInt(BS) + BigInt(BI) + multiItemOverhead;
-      const hostCallGas = BigInt(hostCallCount) * 11n;  // g=10 per host call (B.5) + 1 for ecalli PC increment (A.6)
-
-      // Storage write overhead: write=4 + key_length for each unique key written
-      // Multiple writes to the same key only count once
-      let storageWriteOverhead = 0n;
-      if (br.storageWrites) {
-        const uniqueKeys = new Set<string>();
-        for (const sw of br.storageWrites) {
-          const keyHex = Buffer.from(sw.key).toString('hex');
-          if (!uniqueKeys.has(keyHex)) {
-            uniqueKeys.add(keyHex);
-            // write=4 base + key length per unique key
-            storageWriteOverhead += 4n + BigInt(sw.key.length);
-          }
-        }
-      }
-
-      const protocolOverhead = baseCost + hostCallGas + storageWriteOverhead;
-      const totalGas = rawGas + protocolOverhead;
+      const totalGas = rawGas;
 
       if (process.env.JAM_DEBUG_ACC === '1') {
-        console.log(`[acc:gas] svc=${sid} rawPvmGas=${rawGas} overhead=${protocolOverhead} totalGas=${totalGas}`);
+        const writeSizes = br.storageWrites?.map(sw => `${Buffer.from(sw.key).toString('hex')}:${sw.value.length}`) ?? [];
+        console.log(`[acc:gas] svc=${sid} items=${itemCount} rawPvmGas=${rawGas} totalGas=${totalGas} cumGas=${cur.gas + totalGas} writes=[${writeSizes.join(',')}]`);
       }
 
       cur.gas += totalGas;
@@ -297,7 +267,15 @@ export async function applyAccumulateStf(
 
 
   // 9) Update state
-  const finalOutput: AccumulateOutput = { ok: new Uint8Array(32) };
+  // Collect yielded roots from all PVM outputs and compute binary merkle root
+  const yieldedByService = new Map<number, Uint8Array>();
+  for (const ep of allOutputs) {
+    if (ep.accumulationOutput && ep.accumulationOutput.length === 32) {
+      yieldedByService.set(ep.serviceId, ep.accumulationOutput);
+    }
+  }
+  const okHash = computeAccumulateOk(yieldedByService);
+  const finalOutput: AccumulateOutput = { ok: okHash };
   console.log(RUN, "POST svc1729", snapSvc(postState, 1729));
   console.log(RUN, "stats", J(postState.statistics.find(s => s.id === 1729)?.record));
   return { output: finalOutput, postState };

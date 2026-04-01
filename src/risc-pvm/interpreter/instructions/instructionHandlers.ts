@@ -306,16 +306,8 @@ const storeImmInd = (bytes: 1 | 2 | 4 | 8): ExecutionHandler =>
         const base = Number(s.registers[rA]);
         const addr = base + Number(immX);
 
-        if (addr < 0x10000) {
-            if (process.env.JAM_DEBUG_VM === "1") {
-                if (DBG_STEP) console.log(`[StoreImmInd:skip] pc=${s.pc} addr=0x${addr.toString(16)} base=0x${base.toString(16)} bytes=${bytes}`);
-            }
-            return {
-                ...s,
-                pc: nextPc(s),
-                exit: { type: ExitReasonType.Continue },
-            };
-        }
+        // removed special case that silently skipped stores to addr < 0x10000.
+        // All stores go through writeBytesVm consistently now
 
 
         const data = toLE(BigInt(immY), bytes);
@@ -370,8 +362,8 @@ const branchLeUImmHandler = branchHandler((reg, imm) => BigInt.asUintN(64, reg) 
 const branchGeUImmHandler = branchHandler((reg, imm) => BigInt.asUintN(64, reg) >= BigInt.asUintN(64, imm)); // 85
 const branchGtUImmHandler = branchHandler((reg, imm) => BigInt.asUintN(64, reg) > BigInt.asUintN(64, imm)); // 86
 
-// Signed comparison
-const toSigned64 = (value: bigint) => (value << 56n) >> 56n;
+// Signed comparison — proper 64-bit sign extension
+const toSigned64 = (value: bigint) => BigInt.asIntN(64, value);
 
 const branchLtSImmHandler = branchHandler((reg, imm) => toSigned64(reg) < toSigned64(imm)); // 87
 const branchLeSImmHandler = branchHandler((reg, imm) => toSigned64(reg) <= toSigned64(imm)); // 88
@@ -383,19 +375,36 @@ const branchGtSImmHandler = branchHandler((reg, imm) => toSigned64(reg) > toSign
 //101 -> Set Break
 const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
     const requestedSize = Number(state.registers[rA]);
+    if (process.env.JAM_WATCH_SBRK === "1") {
+        const heapPointer0 = state.context?.heapPointer ?? 0;
+        const heapEnd0 = state.context?.heapEnd ?? state.memory.length;
+        console.log(`[SBRK] pc=${state.pc} size=${requestedSize} (0x${requestedSize.toString(16)}) heapPtr=0x${heapPointer0.toString(16)} heapEnd=0x${heapEnd0.toString(16)}`);
+    }
 
     if (requestedSize < 0) {
         return { ...state, exit: { type: ExitReasonType.Panic, detail: "sbrk negative" } };
     }
 
-    const heapStart = state.context?.heapStart ?? 0;  // Assume heapStart from context
+    const heapStart = state.context?.heapStart ?? 0;
     const heapPointer = state.context?.heapPointer ?? heapStart;
-    const heapEnd = state.context?.heapEnd ?? state.memory.length; // Assume heapEnd is the end of memory
+    const heapEnd = state.context?.heapEnd ?? state.memory.length;
 
     const newHeapPointer = heapPointer + requestedSize;
 
     if (newHeapPointer > heapEnd) {
         return { ...state, exit: { type: ExitReasonType.Panic, detail: "heap overflow" } };
+    }
+
+    // Dynamically add pages to pageTable for newly allocated memory.
+    const PAGE_SIZE = 4096;
+    const pageTable = state.context?.pageTable;
+    if (pageTable && requestedSize > 0) {
+        // Calculate page-aligned sbrk boundaries
+        const oldPageEnd = Math.ceil(heapPointer / PAGE_SIZE);  // first page AFTER old sbrk
+        const newPageEnd = Math.ceil(newHeapPointer / PAGE_SIZE);  // first page AFTER new sbrk
+        for (let p = oldPageEnd; p < newPageEnd; p++) {
+            pageTable[p] = { read: true, write: true };
+        }
     }
 
     const registers = state.registers.slice();

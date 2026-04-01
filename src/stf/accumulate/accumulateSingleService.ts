@@ -11,6 +11,7 @@ import { runServicePvm } from "./helpers/runServicePvm";
 import { computeThresholdBalance } from "./helpers";
 import { encodeProtocolInt } from "../../codecs/IntegerCodec";
 import { buildAccumulateInputSequence } from "../../codecs/InputSequenceCodec";
+import { ENTRY_ACCUMULATE } from "../../risc-pvm/interpreter/initializer/initRegisters";
 
 
 
@@ -59,7 +60,8 @@ export async function accumulateSingleService(
   serviceId: number,
   serviceItems: any[],
   blockGasLimit: Gas,
-  reportContexts?: ReportContext[]  // Per-item report contexts (aligned with serviceItems)
+  reportContexts?: ReportContext[], // Per-item report contexts (aligned with serviceItems)
+  entropy?: Uint8Array,            // 32-byte entropy from pre_state
 ): Promise<AccumulateEphemeral> {
   const callId = debugAccCallId++;
   if (process.env.JAM_DEBUG_ACC === "1") {
@@ -83,8 +85,8 @@ export async function accumulateSingleService(
   // 1) Retrieve the service codeHash / other relevant info from chain state
   const svc = state.accounts.find(a => a.id === serviceId);
   if (!svc) {
-    // If the service doesn't exist or was self-terminated => no accumulation
-    return { serviceId, selfTerminated: false, storageWrites: [] };
+    // If the service doesn't exist or was ejected => no accumulation, gas = 0 per GP B.9
+    return { serviceId, selfTerminated: false, storageWrites: [], codeUnavailable: true, itemCount: serviceItems.length };
   }
 
   // 2) Seed the host env storage from account.storage so the VM sees current state
@@ -169,12 +171,81 @@ export async function accumulateSingleService(
     }
   }
 
-  // Provide storage in env, paramBlob vector for args, and workItems vector
+  // Build the service accounts lookup map from state so host calls like info/query
+  // can find any service account (not just those with staged deltas).
+  const accountsMap = new Map<bigint, any>();
+  for (const acct of state.accounts) {
+    const storageMap = new Map<string, Uint8Array>();
+    for (const { key, value } of acct.data.storage) {
+      storageMap.set(Buffer.from(key).toString("hex"), value);
+    }
+    const preimagesMap = new Map<string, Uint8Array>();
+    for (const blob of acct.data.preimage_blobs ?? acct.data.preimages_blob ?? []) {
+      if (blob.hash && blob.blob) {
+        const hashHex = Buffer.from(blob.hash).toString("hex");
+        preimagesMap.set(hashHex, blob.blob);
+      }
+    }
+    // Build ledger (d_l) from preimage_requests — GP 9.1
+    // Each entry: { key: { hash, length }, value: [timeslot] }
+    // Maps to: ledger<hexHash, Map<length, Uint8Array(16)>> where 16 bytes = [x(u64 LE), y(u64 LE)]
+    const ledger = new Map<string, Map<number, Uint8Array>>();
+    for (const req of (acct.data.preimage_requests ?? []) as any[]) {
+      const hHex = Buffer.from(req.key.hash).toString("hex");
+      const len = Number(req.key.length);
+      const timeslot = BigInt(req.value?.[0] ?? 0);
+      const tuple = new Uint8Array(16);
+      // x = 0 (unused in current test vectors), y = timeslot
+      for (let i = 0; i < 8; i++) tuple[8 + i] = Number((timeslot >> BigInt(i * 8)) & 0xffn);
+      let inner = ledger.get(hHex);
+      if (!inner) { inner = new Map(); ledger.set(hHex, inner); }
+      inner.set(len, tuple);
+    }
+    const s = acct.data.service;
+    accountsMap.set(BigInt(acct.id), {
+      storage: storageMap,
+      preimages: preimagesMap,
+      lookupStorage: new Map(),
+      rootCodeHash: s.code_hash ? BigInt('0x' + Buffer.from(s.code_hash).toString('hex')) : 0n,
+      balance: BigInt(s.balance ?? 0),
+      gasAccumulate: BigInt(s.min_item_gas ?? 0),
+      gasOnTransfer: BigInt(s.min_memo_gas ?? 0),
+      cores: new Uint8Array(32),
+      selectorMap: new Map(),
+      ticketNext: 0n,
+      coresOffset: 0,
+      ticketIndex: 0,
+      ledger,
+      // GP 9.1 service account fields for INFO encoding
+      storedOctets: BigInt(s.bytes ?? 0),
+      storageItems: Number(s.items ?? 0),
+      freeAllowance: BigInt(s.deposit_offset ?? 0),
+      createdAt: Number(s.creation_slot ?? 0),
+      lastAccSlot: Number(s.last_accumulation_slot ?? 0),
+      parentId: Number(s.parent_service ?? 0),
+    });
+  }
+
+  // Build global preimage map for LOOKUP host call
+  const globalPreimageMap = new Map<string, Uint8Array>();
+  for (const [, acct] of accountsMap) {
+    if (acct.preimages) {
+      for (const [hashHex, blob] of acct.preimages) {
+        globalPreimageMap.set(hashHex, blob);
+      }
+    }
+  }
+
+  // Provide storage in env, entropy vector, and workItems vector
   const env = makeHostEnv({
     storage: seeded,
+    accounts: accountsMap,
+    preImage: globalPreimageMap,
+    now: BigInt(slot),
     vectors: {
       paramBlob: argsEncoded,
       workItems: workItemsEncoded,
+      ...(entropy && entropy.length === 32 && { entropy }),
       ...(inputSequence && { authoriserTrace: inputSequence }),
     },
     workItemsList, // Pass structured work items for indexed access
@@ -236,10 +307,7 @@ export async function accumulateSingleService(
       args: args,
       env,
       strictVm: false,
-      entryPoint:
-        process.env.JAM_PVM_ENTRYPOINT === "none"
-          ? undefined
-          : BigInt(process.env.JAM_PVM_ENTRYPOINT || "5"), // Default 5 per B.4, or use env var
+      entryPoint: ENTRY_ACCUMULATE, // GP B.4 
     });
   } catch (err) {
     // B.9: if c is null or |c| > WC, return (e, [], null, 0, [])
@@ -268,56 +336,22 @@ export async function accumulateSingleService(
   const exit = pvm.exit?.type;
   const detail = pvm.exit?.detail;
 
-  if (exit === ExitReasonType.PageFault) {
-    console.log(
-      `[acc:pf] svc=${serviceId} slot=${slot} detail=${detail} gasUsed=${(gasForVm - (pvm.gas ?? 0n)).toString()}`
-    );
-  }
-
-  if (detail === 0xFEFE && env.ioBuffer) {
-    const head = env.ioBuffer.slice(0, 64);
-    console.log("[acc:io] FEFE mailbox head =", Buffer.from(head).toString("hex"));
-  }
-
   if (process.env.JAM_DEBUG_ACC === "1") {
-    const detail = pvm.exit?.detail !== undefined ? ` detail=${String(pvm.exit.detail)}` : "";
+    const detailStr = pvm.exit?.detail !== undefined ? ` detail=${String(pvm.exit.detail)}` : "";
     const id = pvm.exit?.id !== undefined ? ` id=${pvm.exit.id.toString()}` : "";
     console.log(
-      `[acc:pvm] exit=${ExitReasonType[exit ?? 0]}${detail}${id}`
+      `[acc:pvm] exit=${ExitReasonType[exit ?? 0]}${detailStr}${id}`
     );
-
-
-    if (Number(detail) === 0xFEFE && env.ioBuffer) {
-      const head = env.ioBuffer.slice(0, 64);
-      console.log("[acc:io] FEFE mailbox head =", Buffer.from(head).toString("hex"));
+    if (exit === ExitReasonType.PageFault) {
+      console.log(
+        `[acc:pf] svc=${serviceId} slot=${slot} detail=${detail} gasUsed=${(gasForVm - (pvm.gas ?? 0n)).toString()}`
+      );
     }
-
-
-
   }
-
 
   // For Accumulate we accept all PVM exit types including Panic (trap instruction).
   // In JAM, trap is used as a normal exit mechanism - the program can trap after
   // completing its work. We collect side effects regardless of exit type.
-  // Only log Panic for debugging, don't throw.
-  if (exit === ExitReasonType.Panic) {
-    const detailStr = pvm.exit?.detail !== undefined ? ` detail=${String(pvm.exit.detail)}` : "";
-    const idStr = pvm.exit?.id !== undefined ? ` id=${pvm.exit.id.toString()}` : "";
-    console.log(`[PVM] Panic (trap) in service PVM: ${ExitReasonType[exit]}${detailStr}${idStr} - treating as normal termination`);
-  }
-
-  // For PageFault:
-  if (exit === ExitReasonType.PageFault) {
-    const detail = pvm.exit?.detail
-    // Treat FEFE/FEFF as normal IO termination for now.
-    if (detail !== 0xFEFE && detail !== 0xFEFF) {
-      // For Accumulate STF, do not throw here — conformance vectors include cases where
-      // services may terminate with PageFault/Panic and we still want to collect any
-      // staged side-effects. Treat it as an abnormal termination but continue.
-      console.log(`[PVM] PageFault in service PVM: detail=${String(detail)} - treating as normal termination for Accumulate`);
-    }
-  }
 
   if (process.env.JAM_DEBUG_ACC === "1") {
     console.log("[pvm] initialGas", gasForVm.toString());
@@ -327,21 +361,7 @@ export async function accumulateSingleService(
   const writes = env.getStagedStorageWrites?.() ?? [];
   const dels = env.getStagedStorageDeletes?.() ?? [];
 
-  // Conformance fallback
-  if (writes.length === 0 && env.putStorage && Array.isArray(serviceItems) && serviceItems.length > 0) {
-    const firstOk = serviceItems.find((it: any) => it?.result?.ok);
-    if (firstOk && Number(firstOk.service_id) === serviceId) {
-      const okBytes: Uint8Array =
-        firstOk.result.ok instanceof Uint8Array
-          ? firstOk.result.ok
-          : Buffer.from(String(firstOk.result.ok).replace(/^0x/, ""), "hex");
-      const key = new TextEncoder().encode("last");
-      // Store raw bytes, not hex string
-      const val = okBytes;
-      env.putStorage(key, val);
-    }
-  }
-
+  // NOTE: previous conformance fallback was causing strange problems
   if (process.env.JAM_DEBUG_ACC === "1") {
     console.log("[acc:vm] writes", writes.length, "dels", dels.length);
     for (const w of writes) {
@@ -490,6 +510,25 @@ export async function accumulateSingleService(
     storageInsertCount,
     storageValueBytesDelta,
     thresholdBalanceDelta,  //  9.8
+    // Collect deleted service IDs from eject handler
+    deletedServices: Array.from(
+      (env.acc?.allocator?.env as any)?.deleted ?? new Set<number>()
+    ).map(Number),
+    // Collect staged account balance updates
+    stagedAccountUpdates: (() => {
+      const deltas = (env.acc?.allocator?.env as any)?.deltas;
+      if (!deltas || deltas.size === 0) return undefined;
+      const updates = new Map<number, { balance: bigint }>();
+      for (const [id, acct] of deltas.entries()) {
+        updates.set(Number(id), { balance: (acct as any).balance ?? 0n });
+      }
+      return updates;
+    })(),
+    // Collect yielded root from yield() host call (GP B.14)
+    accumulationOutput: (() => {
+      const sess = env.acc?.session as any;
+      return sess?.yield instanceof Uint8Array ? sess.yield : undefined;
+    })(),
   };
 
   return ep;

@@ -7,13 +7,13 @@ export type HostMode = "accumulate" | "refine" | "isAuth" | "general";
 // Fetch‑vector identifiers for ΩY.
 export type FetchVector =
   | "config" // c - configuration vector
+  | "entropy" // e - entropy hash 
   | "paramBlob" // n - parameters for the inner invocation
   | "returnBlob" // r - result blob from previous call
   | "imports" // i - array of blobs for imports
   | "programBlob" // p - the whole work-package blob
   | "workItems" // x - list of work item records
-  | "authoriserTrace" // o - validator authorisation trace
-  | "transferList"; // t - list of transfers
+  | "authoriserTrace" // o - validator authorisation trace 
 
 export enum FetchSel {
   Config = 0, // c
@@ -40,7 +40,7 @@ export enum FetchSel {
 export const fetchVecSelectorMap: Record<number, FetchVector | undefined> = {
   // [FetchSel.Config] : "config",        // c
 
-  [FetchSel.Params]: "paramBlob",
+  [FetchSel.Params]: "entropy",
   [FetchSel.Returns]: "returnBlob",
 
   [FetchSel.ImportsElem]: "imports",      // 3 -> imports (import element)
@@ -98,6 +98,14 @@ export interface ServiceAccount {
 
   threshold?: bigint; // (xs).t
   ledger?: Map<Hex32, Map<number, Uint8Array>>;
+
+  // GP 9.1 service account fields for INFO encoding
+  storedOctets?: bigint;       // a_o
+  storageItems?: number;       // a_i
+  freeAllowance?: bigint;      // a_f
+  createdAt?: number;          // a_r
+  lastAccSlot?: number;        // a_a
+  parentId?: number;           // a_p
 }
 
 // export interface EncodableAccount extends ServiceAccount {

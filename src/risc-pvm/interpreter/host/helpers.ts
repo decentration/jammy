@@ -25,10 +25,6 @@ import { coerceU64 } from "../../../codecs";
 // };
 
 export const buildFetchConfigVector = (): Uint8Array => {
-  // Debugging: Log key parameters to check for mismatches
-  console.log("DEBUG: buildFetchConfigVector params:", {
-    BI, BL, BS, C, D, E, GA, GI, GR, GT, H, I, J, K, L, N, O, P, Q, R, T, U, V, WA, WB, WC, WE, WG, WM, WP, WR, WT, WX, Y
-  });
   const enc = (x: number | bigint, bytes: 2 | 4 | 8) =>
     toLE(typeof x === "bigint" ? x : BigInt(x), bytes);
 
@@ -104,37 +100,69 @@ export type finishState = { state: InterpreterState; ok: boolean };
 
 export function finish(s: InterpreterState, c: bigint): finishState {
   return {
-    // Host-calls return their primary result in r7.
-    // Conformance service ABI: r6 is treated as an error-code register and must be 0 on success.
-    state: { ...s, registers: Object.assign([], s.registers, { 6: 0n, 7: c }) },
+    // Host-calls return their primary result in r7 only. 
+    state: { ...s, registers: Object.assign([], s.registers, { 7: c }) },
     ok: true
   };
 }
 
 
-// B.6 (info general function) -->  (m) --> E(tc,tb,tt,tg,tm,to,ti) encoder
+// B.6 (info general function) ->  (m) -> GP 0.7.2 encoding:
+// E(a_c, E8(a_b, a_t, a_g, a_m, a_o), E4(a_i), E8(a_f), E4(a_r, a_a, a_p))
+// Total = 32+8+8+8+8+8+4+8+4+4+4 = 96 bytes
 export function encodeInfoHelper(sa: ServiceAccount): Uint8Array {
-  const out = new Uint8Array(INFO_BYTES);
+  const out = new Uint8Array(INFO_BYTES); // 96 bytes
   let p = 0;
 
-  // tc — 32-byte root code-hash
+  // a_c — 32-byte code hash (written as big-endian bytes = original hash byte order)
   const tc = sa.rootCodeHash > 0n
     ? ((): Uint8Array => {
+      const hex = sa.rootCodeHash.toString(16).padStart(64, '0');
       const b = new Uint8Array(32);
-      // rootCodeHash is a 256-bit bigint; write 32 little-endian bytes
       for (let i = 0; i < 32; i++)
-        b[i] = Number((sa.rootCodeHash >> BigInt(i * 8)) & 0xFFn);
+        b[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
       return b;
     })()
     : new Uint8Array(32);
   out.set(tc, p); p += 32;
-  out.set(toLE(sa.balance & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;  // tb — 128-bit balance (hi | lo limbs) -- lo 64
-  out.set(toLE(sa.balance >> 64n, 8), p); p += 8;     // hi 64
-  out.set(toLE(sa.ticketNext ?? 0n, 8), p); p += 8;  // tt — ticketNext (64)
-  out.set(toLE(sa.gasAccumulate, 8), p); p += 8;     // tg — gasAccumulate (64)
-  out.set(toLE(sa.gasOnTransfer, 8), p); p += 8;     // tm — gasOnTransfer (64)
-  out.set(toLE(BigInt(sa.coresOffset ?? 0), 4), p); p += 4;     // to — coresOffset (32)
-  out.set(toLE(BigInt(sa.ticketIndex ?? 0), 4), p);     // ti — ticketIndex (32)
+
+  // a_b — balance (u64)
+  out.set(toLE(sa.balance & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;
+
+  // a_t — threshold balance (u64, computed)
+  //   B_S=100, B_I=10, B_L=1
+  const storageCount = sa.storageItems ?? 0;
+  const storageBytes = sa.storedOctets ?? 0n;
+  const gratis = sa.freeAllowance ?? 0n;
+  const threshold = sa.threshold ?? (() => {
+    const raw = 100n + 10n * BigInt(storageCount) + storageBytes - gratis;
+    return raw > 0n ? raw : 0n;
+  })();
+  out.set(toLE(threshold & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;
+
+  // a_g — accumulateMinGas (u64)
+  out.set(toLE(sa.gasAccumulate, 8), p); p += 8;
+
+  // a_m — onTransferMinGas (u64)
+  out.set(toLE(sa.gasOnTransfer, 8), p); p += 8;
+
+  // a_o — stored octets (u64)
+  out.set(toLE(storageBytes, 8), p); p += 8;
+
+  // a_i — storage items (u32)
+  out.set(toLE(BigInt(storageCount), 4), p); p += 4;
+
+  // a_f — free allowance (u64)
+  out.set(toLE(gratis, 8), p); p += 8;
+
+  // a_r — creation timeslot (u32)
+  out.set(toLE(BigInt(sa.createdAt ?? 0), 4), p); p += 4;
+
+  // a_a — last accumulation timeslot (u32)
+  out.set(toLE(BigInt(sa.lastAccSlot ?? 0), 4), p); p += 4;
+
+  // a_p — parent service ID (u32)
+  out.set(toLE(BigInt(sa.parentId ?? 0), 4), p); p += 4;
 
   return out;
 }

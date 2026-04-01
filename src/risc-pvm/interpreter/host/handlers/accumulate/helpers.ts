@@ -19,7 +19,8 @@ export function getStagedOnly(env: HostEnvInterface, id: ServiceId): ServiceAcco
   const xe = env.acc?.allocator?.env;
   if (!xe) return undefined;
   if (xe.deleted?.has(id)) return undefined;
-  return xe.deltas.get(id) as ServiceAccount | undefined;
+  const staged = xe.deltas.get(id) as ServiceAccount | undefined;
+  return staged ?? env.getService(id);
 }
   
 // stage a mutated account into (xe).d

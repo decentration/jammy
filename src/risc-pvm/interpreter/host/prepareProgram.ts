@@ -1,6 +1,7 @@
 import { initializeStandardProgram } from "../initializer/initStandardProgram";
 import { parseProgramContainer } from "../initializer/parseProgamContainer";
 import { StandardInitResult } from "../initializer/types";
+import { initRegisters } from "../initializer/initRegisters";
 import { BaseInitResult } from "../types";
 import { stripManifestHeaderIfPresent } from "./utils";
 
@@ -23,10 +24,10 @@ export function prepareProgram(
     if (DBG) console.log("[prepareProgram] stackSizeBytes:", init.stackSizeBytes);
     return { via: "standard", init };
   }
-  // minimal raw init
+  // GP A.43: raw programs still need proper register initialization
   const init: BaseInitResult = {
     code: payload,
-    registers: Array(13).fill(0n),
+    registers: initRegisters(args.length),
     memInit: new Uint8Array(memSize),
     heapStart: 0,
     heapEnd: memSize,

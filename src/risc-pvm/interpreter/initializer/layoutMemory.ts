@@ -55,8 +55,8 @@ export function layoutMemory(parts: ProgramContainerParts, memSize: number): Lay
   // Use 4KiB pages (ZP) per GP 4.24-4.25
   const page = (addr: number) => (addr / PAGE_4K) | 0;
   const mapPlan = [
-    { from: page(roStart), to: page(roPadEnd) + 1, read: true, write: false },
-    { from: page(rwStart), to: page(reserveEnd) + 1, read: true, write: true },
+    { from: page(roStart), to: page(roPadEnd), read: true, write: false },
+    { from: page(rwStart), to: page(reserveEnd), read: true, write: true },
   ];
 
   return {

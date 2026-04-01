@@ -17,8 +17,9 @@ export const decodeOffset = (currentPc: number, bytes: Uint8Array): number => {
 
 // Decodes a signed immediate <= 32 bits
 export const decodeImmediate32 = (bytes: Uint8Array): number => {
-  if (bytes.length < 1 || bytes.length > 4)
-    throw new Error("decodeImmediate32: only supports 1–4 byte immediates");
+  if (bytes.length === 0) return 0; // 0-byte immediate = 0 per spec
+  if (bytes.length > 4)
+    throw new Error("decodeImmediate32: only supports 0–4 byte immediates");
   const result = decodeSignedIntLE(bytes);
   if (result < BigInt(Number.MIN_SAFE_INTEGER) || result > BigInt(Number.MAX_SAFE_INTEGER))
     throw new Error("decodeImmediate32: immediate out of safe JS number range");

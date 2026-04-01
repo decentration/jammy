@@ -302,8 +302,13 @@ export function decodeInstruction(memory: Uint8Array, pc: number, opcodeBits: bo
     }
 
     default:
-      console.error(`[decodeInstruction] Unhandled type for opcode ${opcode} at pc=${pc}, type=${type}`);
-      throw new Error(`Unhandled instruction address type: ${type}`);
+      // GP A.4: Unrecognized opcodes are treated as trap (ω_ı)
+      // Returning NO_OPERAND with the raw opcode - executeSingleStep handles this as trap
+      if (process.env.JAM_DEBUG_DECODE === '1') {
+        console.error(`[decodeInstruction] Unknown opcode ${opcode} at pc=${pc}, type=${type} - treating as trap`);
+      }
+      instruction = { type: InstructionAddressTypes.NO_OPERAND, opcode: Opcodes.trap, operands: [], length: length + 1 };
+      break;
   }
 
   return instruction;

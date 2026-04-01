@@ -112,9 +112,14 @@ function parseRawBlob(blob: Uint8Array): DeconstructedBlob {
   }
 
   const opcodeBitmask = blob.slice(offset, offset + maskLen);
+  const bitmaskStart = offset;
   offset += maskLen;
 
-  // Ensure no trailing unexpected data 
+  if (process.env.DEBUG_BITMASK) {
+    console.log(`[deblob] blob.length=${blob.length} jCount=${jumpTableLength} z=${jumpEntryLength} instrLen=${instructionLength} bitmaskStart=${bitmaskStart} bitmaskByte12856=0x${opcodeBitmask[12856]?.toString(16).padStart(2,'0')} @ fileOff=${bitmaskStart+12856}`);
+  }
+
+  // Ensure no trailing unexpected data
   if (offset !== blob.length) {
     throw new Error(`Unexpected trailing data (offset=${offset}, length=${blob.length})`);
   }

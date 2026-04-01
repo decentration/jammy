@@ -19,7 +19,7 @@ export const OOG = 4n // The invocation completed by running out of gas.
 
 
 // info handler:
-export const INFO_BYTES = 32 + 16 + 8 + 8 + 8 + 4 + 4;
+export const INFO_BYTES = 96; // GP 0.7.2: 32 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 4 + 4 + 4  = 96
 
 //designate hander:
 export const V_SLOTS = 8;   // NV !TODO (correct?)

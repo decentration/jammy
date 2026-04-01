@@ -84,4 +84,27 @@ export function applyIntermediateChanges(
 
     acc.data.service.last_accumulation_slot = slot;
   }
+
+  // 4) Apply staged account balance updates (from eject, etc.)
+  for (const ep of ephemerals) {
+    if (ep.stagedAccountUpdates) {
+      for (const [sid, update] of ep.stagedAccountUpdates.entries()) {
+        const acc = state.accounts.find(a => a.id === sid);
+        if (acc) {
+          acc.data.service.balance = update.balance;
+        }
+      }
+    }
+  }
+
+  // 5) Remove deleted services (from eject handler)
+  const deletedIds = new Set<number>();
+  for (const ep of ephemerals) {
+    for (const id of ep.deletedServices ?? []) {
+      deletedIds.add(id);
+    }
+  }
+  if (deletedIds.size > 0) {
+    state.accounts = state.accounts.filter(a => !deletedIds.has(a.id));
+  }
 }

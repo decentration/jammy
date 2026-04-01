@@ -1,5 +1,5 @@
 import { GAS_IO_ACCESS, GAS_MEM_BASE, GAS_MEM_BYTE, GAS_PER_INSTRUCTION } from "../consts";
-import { ZZ } from "../host/consts";
+import { ZZ, ARGS_END } from "../host/consts";
 import { checkAccess } from "../memory";
 import { InterpreterState, ExitReasonType } from "../types";
 
@@ -39,7 +39,7 @@ const IO_LIMIT = (IO_BASE + 0x0002_0000) >>> 0; // FEFE + FEFF 128 KiB
 
 export function isIoAddr(addr: number): boolean {
   const a = addr >>> 0;
-  return a >= IO_BASE && a < IO_LIMIT;
+  return a >= ARGS_END && a < IO_LIMIT;
 }
 
 export function chargeIo(state: InterpreterState, len: number): InterpreterState {
@@ -85,14 +85,8 @@ function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowM
   const ctx: any = s.context ?? {};
   const { argsBand, stackBand, argsBase, stackStart, stackTop } = ctx;
 
-  // ROUTE FIRST
-  if (argsBand && inBand(argsBase, argsBand.length, addr, len)) {
-    const off = addr - argsBase;
-    const bytes = argsBand.subarray(off, off + len);
-    if (DBG) console.log(`[readBytes:args] addr=0x${addr.toString(16)} off=${off} bytes=[${Array.from(bytes).join(',')}]`);
-    return { bytes, state: s };
-  }
-
+  // ROUTE FIRST — check stack before args, since STACK_START == ARGS_END (0xFEFF0000)
+  // and the argsBand may extend past ARGS_END into the stack address range.
   if (stackBand && stackStart !== undefined && stackTop !== undefined) {
     const stackSize = stackTop - stackStart;
     if (inBand(stackStart, stackSize, addr, len)) {
@@ -105,6 +99,14 @@ function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowM
       if (DBG) console.log(`[readBytes:stack] addr=0x${addr.toString(16)} bytes=[${Array.from(bytes).join(',')}] bandLen=${stackBand.length}`);
       return { bytes, state: s };
     }
+  }
+
+  // Args band: serve data from addresses >= ARGS_END (0xFEFF0000) within the band.
+  if (argsBand && addr >= ARGS_END && inBand(argsBase, argsBand.length, addr, len)) {
+    const off = addr - argsBase;
+    const bytes = argsBand.subarray(off, off + len);
+    if (DBG) console.log(`[readBytes:args] addr=0x${addr.toString(16)} off=${off} bytes=[${Array.from(bytes).join(',')}]`);
+    return { bytes, state: s };
   }
 
   // IO CHECK
@@ -165,19 +167,8 @@ function writeBytesImpl(s: InterpreterState, addr: number, buf: Uint8Array, allo
   const ctx: any = s.context ?? {};
   const { argsBand, stackBand, argsBase, stackStart, stackTop } = ctx;
 
-  // ROUTE FIRST
-  if (argsBand && inBand(argsBase, argsBand.length, addr, buf.length)) {
-    // FIX: Args zone should be writable for services that use it as scratch space
-    // The service binary expects to write to the args zone during initialization
-    const off = addr - argsBase;
-    if (DBG) console.log(`[writeBytes:args] addr=0x${addr.toString(16)} off=${off} len=${buf.length}`);
-    if (off < 0 || (off + buf.length) > argsBand.length) {
-      return triggerFaultWithDetail(s, addr >>> 12);
-    }
-    argsBand.set(buf, off);
-    return s;
-  }
-
+  // ROUTE FIRST — check stack before args, since STACK_START == ARGS_END
+  // and the argsBand may extend into the stack address range.
   if (stackBand && stackStart !== undefined && stackTop !== undefined) {
     const stackSize = stackTop - stackStart;
     if (inBand(stackStart, stackSize, addr, buf.length)) {
@@ -189,6 +180,13 @@ function writeBytesImpl(s: InterpreterState, addr: number, buf: Uint8Array, allo
       stackBand.set(buf, off);
       return s;
     }
+  }
+
+  if (argsBand && inBand(argsBase, argsBand.length, addr, buf.length)) {
+    // Args zone is READ-ONLY per GP 4.26-4.27
+    // Writes to this zone cause a page fault, which exits the PVM with Panic.
+    if (DBG) console.log(`[writeBytes:args] FAULT (read-only) addr=0x${addr.toString(16)} len=${buf.length}`);
+    return triggerFaultWithDetail(s, addr >>> 12);
   }
 
   // IO CHECK

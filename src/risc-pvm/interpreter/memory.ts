@@ -44,8 +44,6 @@ export function checkAccess(
   // ---- IO WINDOW FAST PATH ----
   // Any access fully inside [IO_BASE, IO_LIMIT) is allowed.
   if (addr >= IO_BASE && end < IO_LIMIT) {
-    console.log("[checkAccess] IO fast-path", { addr: addr.toString(16), len, end: end.toString(16) });
-
     return undefined;
   }
 

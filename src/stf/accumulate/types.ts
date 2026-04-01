@@ -102,9 +102,11 @@ export interface StorageMapEntry {
 }
 export interface AccountData {
     service: ServiceInfo,
-    storage: StorageMap, // TODO apply to accumulate pipeline logic 
-    preimages_blob: PreimagesBlob, // TODO apply to accumulate pipeline logic 
-    preimages_status: PreimagesStatus, // TODO apply to accumulate pipeline logic 
+    storage: StorageMap, // TODO apply to accumulate pipeline logic
+    preimages_blob: PreimagesBlob, // TODO apply to accumulate pipeline logic  (legacy)
+    preimage_blobs?: PreimagesBlob, // JSON test vector field name
+    preimages_status: PreimagesStatus, // TODO apply to accumulate pipeline logic
+    preimage_requests?: PreimagesStatus, // JSON test vector field name
 }
 
 export type PreimagesBlob = PreimagesBlobItem[];
@@ -164,6 +166,9 @@ export interface AccumulateEphemeral {
     storageInsertCount?: number;     // Number of writes to NEW keys (vs updates to existing)
     storageValueBytesDelta?: number; // Net change in storage value bytes (positive = growth)
     thresholdBalanceDelta?: bigint;  // 9.8 for protocol overhead
+    deletedServices?: number[];      // Service IDs removed via eject
+    stagedAccountUpdates?: Map<number, { balance: bigint }>; // Balance updates from staged accounts
+    accumulationOutput?: Uint8Array;  // 32-byte hash yielded by yield() host call (GP B.14)
 }
 
 
