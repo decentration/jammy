@@ -1,0 +1,236 @@
+/**
+ * Fuzz-v1 Unix Domain Socket Server
+ *
+ * Implements the fuzzer conformance testing protocol:
+ *   PeerInfo -> PeerInfo (handshake)
+ *   Initialize -> StateRoot (genesis state load)
+ *   ImportBlock -> StateRoot | Error (block processing)
+ *   GetState -> State (full KV dump)
+ *
+ * Wire format: 4-byte LE length prefix + JAM-codec message body.
+ */
+
+import * as net from 'net';
+import * as fs from 'fs';
+import {
+  decodeMessage,
+  encodePeerInfo,
+  encodeStateRoot,
+  encodeError,
+  encodeState,
+  frameMessage,
+  TAG_PEER_INFO,
+  TAG_INITIALIZE,
+  TAG_IMPORT_BLOCK,
+  TAG_GET_STATE,
+  FEATURE_ANCESTRY,
+  FuzzerMessage,
+  PeerInfo,
+  InitializeMsg,
+} from './protocol';
+import { Block } from '../types/types';
+import { deserializeState } from '../state/serialization/deserialize';
+import { computeMerkleRoot } from '../state/commit';
+import { State } from '../state/types';
+import { serializeState } from '../state/serialization/chapters';
+import { toHex } from '../utils';
+import { createMemTrieDB } from '../state/trie/mem_store';
+import { buildTrieRoot } from '../state/trie/builder';
+
+// App identity
+const APP_NAME = 'jammy';
+const APP_VERSION = { major: 0, minor: 1, patch: 0 };
+const JAM_VERSION = { major: 0, minor: 7, patch: 2 };
+
+interface SessionState {
+  // Negotiated features (bitwise AND of both peers)
+  features: number;
+  // Current chain state 
+  state: State | null;
+  // Raw KV pairs (31-byte keys) for state root computation and GetState
+  kvs: [Uint8Array, Uint8Array][];
+  // Last computed state root
+  stateRoot: Uint8Array | null;
+}
+
+/**
+ * Handle a single client connection (one fuzzer session).
+ */
+function handleConnection(socket: net.Socket): void {
+  const session: SessionState = {
+    features: 0,
+    state: null,
+    kvs: [],
+    stateRoot: null,
+  };
+
+  let buffer = new Uint8Array(0);
+
+  socket.on('data', (chunk: Buffer) => {
+    const merged = new Uint8Array(buffer.length + chunk.length);
+    merged.set(buffer, 0);
+    merged.set(chunk, buffer.length);
+    buffer = merged;
+
+    // Process complete messages from the buffer
+    while (buffer.length >= 4) {
+      const msgLen = new DataView(buffer.buffer, buffer.byteOffset).getUint32(0, true);
+      if (buffer.length < 4 + msgLen) break; // incomplete message
+
+      const body = buffer.slice(4, 4 + msgLen);
+      buffer = buffer.slice(4 + msgLen);
+
+      try {
+        const msg = decodeMessage(body);
+        const response = handleMessage(session, msg);
+        if (response) {
+          socket.write(frameMessage(response));
+        }
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err);
+        console.error('[fuzzer] Message handling error:', message);
+        const errResponse = encodeError(`Internal error: ${message}`);
+        socket.write(frameMessage(errResponse));
+      }
+    }
+  });
+
+  socket.on('error', (err) => {
+    console.error('[fuzzer] Socket error:', err.message);
+  });
+
+  socket.on('close', () => {
+    console.log('[fuzzer] Connection closed');
+  });
+}
+
+/**
+ * Process a decoded message and return the response body (without length prefix).
+ */
+function handleMessage(session: SessionState, msg: FuzzerMessage): Uint8Array | null {
+  switch (msg.tag) {
+    case TAG_PEER_INFO:
+      return handlePeerInfo(session, msg.peer_info);
+
+    case TAG_INITIALIZE:
+      return handleInitialize(session, msg.initialize);
+
+    case TAG_IMPORT_BLOCK:
+      return handleImportBlock(session, msg.block);
+
+    case TAG_GET_STATE:
+      return handleGetState(session, msg.header_hash);
+
+    default:
+      console.warn(`[fuzzer] Unexpected message tag`);
+      return null;
+  }
+}
+
+function handlePeerInfo(session: SessionState, remote: PeerInfo): Uint8Array {
+  // Negotiate features via bitwise AND
+  session.features = remote.fuzz_features & FEATURE_ANCESTRY;
+
+  console.log(`[fuzzer] Handshake with ${remote.app_name} v${remote.app_version.major}.${remote.app_version.minor}.${remote.app_version.patch}`);
+  console.log(`[fuzzer] JAM version: ${remote.jam_version.major}.${remote.jam_version.minor}.${remote.jam_version.patch}`);
+  console.log(`[fuzzer] Negotiated features: 0x${session.features.toString(16).padStart(8, '0')}`);
+
+  return encodePeerInfo({
+    fuzz_version: remote.fuzz_version,
+    fuzz_features: session.features,
+    jam_version: JAM_VERSION,
+    app_version: APP_VERSION,
+    app_name: APP_NAME,
+  });
+}
+
+function handleInitialize(
+  session: SessionState,
+  init: InitializeMsg
+): Uint8Array {
+  console.log(`[fuzzer] Initialize: ${init.state.length} KVs, ${init.ancestry.length} ancestry items`);
+
+  // Store raw KVs (31-byte keys) for state root and GetState
+  session.kvs = init.state;
+
+  // Deserialize into structured State for block processing
+  session.state = deserializeState(init.state);
+
+  // Compute state root using 32-byte padded keys (trie uses 32-byte keys)
+  const kvs32: [Uint8Array, Uint8Array][] = init.state.map(([k, v]) => {
+    const key32 = new Uint8Array(32);
+    key32.set(k); // pad 31-byte key to 32 bytes
+    return [key32, v] as [Uint8Array, Uint8Array];
+  });
+
+  const { root } = computeMerkleRoot32(kvs32);
+  session.stateRoot = root;
+
+  console.log(`[fuzzer] State root: ${toHex(root)}`);
+  return encodeStateRoot(root);
+}
+
+function handleImportBlock(session: SessionState, block: Block): Uint8Array {
+  if (!session.state) {
+    return encodeError('No state initialized');
+  }
+
+  try {
+    // TODO: Wire up applyBlockStf when State → BlockState mapping is complete.
+    console.log(`[fuzzer] ImportBlock: slot=${block.header.slot}`);
+    return encodeError('Block processing not yet implemented');
+  } catch (err: unknown) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[fuzzer] Block import error: ${message}`);
+    return encodeError(`Chain error: ${message}`);
+  }
+}
+
+function handleGetState(session: SessionState, _headerHash: Uint8Array): Uint8Array {
+  if (session.kvs.length === 0) {
+    return encodeState([]);
+  }
+  return encodeState(session.kvs);
+}
+
+/**
+ * Compute Merkle root from 32-byte keyed KV pairs.
+ * Wraps computeMerkleRoot but takes pre-padded keys.
+ */
+function computeMerkleRoot32(kvs: [Uint8Array, Uint8Array][]): { root: Uint8Array } {
+  const db = createMemTrieDB();
+  const root = buildTrieRoot(db, kvs);
+  return { root };
+}
+
+// -- Server lifecycle --
+
+export function startServer(socketPath: string): net.Server {
+  // Clean up stale socket file
+  if (fs.existsSync(socketPath)) {
+    fs.unlinkSync(socketPath);
+  }
+
+  const server = net.createServer(handleConnection);
+
+  server.listen(socketPath, () => {
+    console.log(`[fuzzer] Listening on ${socketPath}`);
+  });
+
+  server.on('error', (err) => {
+    console.error('[fuzzer] Server error:', err);
+    process.exit(1);
+  });
+
+  // Clean up on exit
+  const cleanup = () => {
+    try {
+      server.close();
+      if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
+    } catch {}
+  };
+  process.on('SIGINT', cleanup);
+  process.on('SIGTERM', cleanup);
+
+  return server;
+}

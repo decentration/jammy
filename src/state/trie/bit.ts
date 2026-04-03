@@ -1,9 +1,6 @@
-// bit accessor, using the most memory efficient way possible with bitwise and bitshift 
-export const bit = (key: Uint8Array, i: number): boolean => { 
-    if (                   // we want to get the the byte and the bit index then check if its 0 or 1 adn return boolean accordingly
-         (key[i >>> 3]     // shift right by 3 (div 8) to get byte index
-         & (1 << (i & 7))) // mask with 7 to get bit index 
-         !== 0             // check if bit is set
-       ) return true 
-    return false 
+// MSB-first bit accessor per GP definition:
+// "bits(B) denotes the sequence of bits, ordered with the most significant first"
+// GP example: bits([160, 0]) = [1, 0, 1, 0, 0, ...]  (160 = 0xA0 = 10100000)
+export const bit = (key: Uint8Array, i: number): boolean => {
+    return (key[i >>> 3] >>> (7 - (i & 7)) & 1) !== 0;
 }

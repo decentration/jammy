@@ -26,15 +26,24 @@ export function makeStateKey(
       return out;
     }
 
-      // C3(s, h): [n0, n1, n2, n3, h0, h1, ..., h27]
+      // C3(s, h): [n0, a0, n1, a1, n2, a2, n3, a3, a4, ..., a26]
+      // where n = E4(s), a = H(h)  — GP D.1
+      // Service index bytes INTERLEAVED with hash bytes in first 8 positions
       if (arg2 instanceof Uint8Array) {
-        out.set(arg1.slice(0, 4), 0);        // s as 4 bytes directly
+        const s = arg1.slice(0, 4);     // n = E4(s), 4 bytes
+        const a = arg2.slice(0, 27);    // a = H(h), 27 bytes
 
-        out.set(arg2.slice(0, 28), 4);  
-        
+        // Interleave: positions 0,2,4,6 = svc; positions 1,3,5,7 = hash
+        out[0] = s[0]; out[1] = a[0];
+        out[2] = s[1]; out[3] = a[1];
+        out[4] = s[2]; out[5] = a[2];
+        out[6] = s[3]; out[7] = a[3];
+        // Remaining hash bytes a4..a26 at positions 8..30
+        out.set(a.subarray(4), 8);
+
       } else {
         throw new Error('makeStateKey arg2 must be a Uint8Array for C3(s, h)');
       }
-    
+
       return out 
   }

@@ -7,12 +7,13 @@ import { AuthQueueCodec } from '../../stf/authorizations/codecs/AuthQueues/AuthQ
 import { RecordsCodec } from '../../stf/disputes/codecs/RecordsCodec';
 import { TimeSlotCodec } from '../../stf/safrole/types';
 import { StatisticsCodec } from '../../stf/statistics/codecs/StatisticsCodec';
-import { State } from '../types'; 
+import { State } from '../types';
 import { GammaCodec } from './codecs/GammaCodec';
 import { PendingReportsCodec } from './codecs/PendingReportsCodec';
 import { ServiceAccountHeaderCodec } from './codecs/service';
 import { makeStateKey } from './key';
 import { AccumulatedQueueCodec } from '../../stf/accumulate/codecs/AccumulatedQueueCodec';
+import { hash } from '../../utils/crypto';
 
 
 // Ordered by chapter ID from (D.2) in D1
@@ -31,7 +32,8 @@ export enum ChapterID {
   PrivilegedServices      = 12,  // χ (Privileged service indices) chi
   ValidatorStats          = 13,  // π (Validator activity statistics) pi
   ReadyQueue              = 14,  // ϑ (Accumulation queue) theta
-  AccumulationHistory     = 15,  // ξ (Accumulation history) chi
+  AccumulationHistory     = 15,  // ξ (Accumulation history) xi
+  ServiceCodeMapping      = 16,  // θ (Service code mapping) theta
 
   ServiceAccountsOuter    = 255  // δ (Outer shell of service accounts) delta
 }
@@ -77,31 +79,38 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
       svc,
     );
 
-    // delta - storage  inner mini records d_s
+    const svcBytes = u32.enc(svc);  // E4(s) for C3 keys
+
+    // C3(s, h): key uses a = H(h), where h is the concatenation below (GP D.1)
+
+    // delta - storage inner mini records d_s
+    // h = E4(2^32-1) ⌢ storageKey[0..29]
     for (const [key, value] of account.data.storage) {
-      const keyBlob = concatAll(
-        u32.enc(0xFFFF_FFFF),           // 2^32 − 1
-        key.slice(0, 30)                // first 30 bytes of the 32 byte key
+      const h = concatAll(
+        u32.enc(0xFFFF_FFFF),
+        key.slice(0, 30)
       );
-      out.push([makeStateKey(svc, keyBlob), value]);
+      out.push([makeStateKey(svcBytes, hash(h)), value]);
     }
 
     // delta – preimages
-    for (const [hash, blob] of account.data.preimages) {
-      const keyBlob = concatAll(
-        u32.enc(0xFFFF_FFFE),           // 2^32 − 2
-        hash.slice(1, 30)               // bytes 1…29 of the 32 byte hash
+    // h = E4(2^32-2) ⌢ preimageHash[1..29]
+    for (const [pHash, blob] of account.data.preimages) {
+      const h = concatAll(
+        u32.enc(0xFFFF_FFFE),
+        pHash.slice(1, 30)
       );
-      out.push([makeStateKey(svc, keyBlob), blob]);
+      out.push([makeStateKey(svcBytes, hash(h)), blob]);
     }
 
     // delta – lookup
+    // h = E4(idx) ⌢ root[2..30]
     for (const [idx, root] of account.data.lookup) {
-      const keyBlob = concatAll(
+      const h = concatAll(
         u32.enc(idx),
-        root.slice(2, 31)           // bytes 2…30 of H(root)
+        root.slice(2, 31)
       );
-      out.push([makeStateKey(svc, keyBlob), root]);
+      out.push([makeStateKey(svcBytes, hash(h)), root]);
     }
   }
 

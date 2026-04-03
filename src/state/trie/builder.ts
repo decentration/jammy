@@ -17,7 +17,6 @@ export const buildTrieRoot = (
   if (kvs.length === 1) {   // single leaf
     const [k, v] = kvs[0];
     const leaf = encodeLeaf(k, v);
-    console.log("leaf", depth, k, v, leaf);
     return db.put(leaf);
   }
 
