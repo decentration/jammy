@@ -59,7 +59,8 @@ export enum ErrorCode {
     BAD_SIGNATURE = "bad_signature",
     WORK_REPORT_TOO_BIG = "work_report_too_big",
     BANNED_VALIDATOR = "banned_validator",
-    LOOKUP_ANCHOR_NOT_RECENT = "lookup_anchor_not_recent"
+    LOOKUP_ANCHOR_NOT_RECENT = "lookup_anchor_not_recent",
+    MISSING_WORK_RESULTS = "missing_work_results"
   }
 
   export const REPORTS_ERROR_CODES: ErrorCode[] = [

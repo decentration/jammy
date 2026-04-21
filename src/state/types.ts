@@ -24,6 +24,7 @@ export interface State {
   validatorStatistics: Statistics;    // π
   workReports: ReadyQueue;                    // ϑ
   workPackages: AccumulatedQueue;                  // ξ
-  services: ServiceAccount;                          // δ (outer service accounts)
+  services: Record<number, ServiceAccount>;           // δ (outer service accounts)
+  _theta_raw?: Uint8Array;                             // θ raw encoding (carried between blocks)
 }
 

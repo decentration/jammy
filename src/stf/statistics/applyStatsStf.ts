@@ -61,6 +61,7 @@ export function applyStatsStf(
     }
   
     // 3) For each assurance => increment assurances for that validator_index
+    console.log(`[stats] assurances: count=${input.extrinsic.assurances.length} indices=[${input.extrinsic.assurances.map((a: any) => a.validator_index).join(',')}] accumLen=${newAccumulator.length}`);
     for (const a of input.extrinsic.assurances) {
       if (newAccumulator[a.validator_index]) {
         newAccumulator[a.validator_index].assurances += 1;

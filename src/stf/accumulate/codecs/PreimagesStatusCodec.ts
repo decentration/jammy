@@ -11,12 +11,13 @@ import { PreimagesStatusItem } from "../types";
 
 export const PreimagesStatusItemCodec: Codec<PreimagesStatusItem> = [
   // ENCODER
+  // 9.2
   (data: PreimagesStatusItem): Uint8Array => {
     const encHash = Bytes(32).enc(data.hash);
-  
+    const encLength = u32.enc(data.length);
     const encStatus = DiscriminatorCodec(u32, { maxSize: 3}).enc(data.status);
 
-    return concatAll(encHash, encStatus);
+    return concatAll(encHash, encLength, encStatus);
   }
   // DECODER
   , (input: ArrayBuffer | Uint8Array | string): PreimagesStatusItem => {
@@ -29,11 +30,10 @@ export const PreimagesStatusItemCodec: Codec<PreimagesStatusItem> = [
       return value;
     }
 
-    // const blob = read(VarLenBytesCodec);
-
     const hash = read(Bytes(32));
-    const status = read(DiscriminatorCodec(u32, { maxSize: 3}));  
-    return { hash, status };
+    const length = read(u32);
+    const status = read(DiscriminatorCodec(u32, { maxSize: 3}));
+    return { hash, length, status };
   },
 ] as unknown as Codec<PreimagesStatusItem>;
 

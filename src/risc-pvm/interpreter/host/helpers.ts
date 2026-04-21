@@ -1,10 +1,9 @@
 import { u32, u64 } from "scale-ts";
 import { fromLE, toLE } from "../instructions/helpers";
 import { InterpreterState } from "../types";
-import { BI, BL, BS, BYTES_PER_SLOT, C, CORES_SIZE, D, E, F, GA, GI, GR, GT, H, HUH, I, INFO_BYTES, J, K, L, N, O, P, Q, R, RING_SPAN, RING_START, S, STEP, T, U, V, WA, WB, WC, WE, WG, WM, WP, WR, WT, WX, Y, ZA, ZI, ZP, ZZ } from "./consts";
+import { BI, BL, BS, BYTES_PER_SLOT, C, CORES_SIZE, D, E, GA, GI, GR, GT, H, HUH, I, INFO_BYTES, J, K, L, N, O, P, Q, R, RING_SPAN, RING_START, S, STEP, T, U, V, WA, WB, WC, WE, WG, WM, WP, WR, WT, WX, Y } from "./consts";
 import { AccEnv, AccumulateContext, DesignationEntry, DesignationMap, FetchVector, ServiceAccount, ServiceId } from "./types";
 import { HostEnvInterface } from "./hostEnvInterface";
-import { coerceU64 } from "../../../codecs";
 
 
 // // ΩY fetch vector selector map 
@@ -41,14 +40,12 @@ export const buildFetchConfigVector = (): Uint8Array => {
   //
   // NOTE: This is version-sensitive; do not “widen” fields to 32-bit unless the spec says so.
   const parts: Uint8Array[] = [
-    // Alphabetical order per Graypaper B.5
     enc(BI, 8),
     enc(BL, 8),
     enc(BS, 8),
     enc(C, 2),
     enc(D, 4),
     enc(E, 4),
-    // F excluded per B.5
     enc(GA, 8),
     enc(GI, 8),
     enc(GR, 8),
@@ -58,21 +55,18 @@ export const buildFetchConfigVector = (): Uint8Array => {
     enc(J, 2),
     enc(K, 2),
     enc(L, 4),
-    // M not in spec
     enc(N, 2),
     enc(O, 2),
     enc(P, 2),
     enc(Q, 2),
     enc(R, 2),
-    // S excluded per B.5
-    enc(T, 2), // T: Max extrinsics in work package (must be < E for service validation)
+    enc(T, 2),
     enc(U, 2),
     enc(V, 2),
     enc(WA, 4),
     enc(WB, 4),
     enc(WC, 4),
     enc(WE, 4),
-    // WG excluded per B.5
     enc(WM, 4),
     enc(WP, 4),
     enc(WR, 4),
@@ -87,86 +81,48 @@ export const buildFetchConfigVector = (): Uint8Array => {
     out.set(part, o);
     o += part.length;
   }
-
-  if (process.env.JAM_DEBUG_HOST === '1') {
-    console.log(`[buildFetchConfigVector] hex: ${Buffer.from(out).toString('hex')}`);
-    console.log(`[buildFetchConfigVector] length: ${out.length}`);
-  }
-
   return out;
 };
 
 export type finishState = { state: InterpreterState; ok: boolean };
 
 export function finish(s: InterpreterState, c: bigint): finishState {
-  return {
-    // Host-calls return their primary result in r7 only. 
-    state: { ...s, registers: Object.assign([], s.registers, { 7: c }) },
-    ok: true
-  };
+    return { 
+        // Host-calls return their primary result in r7.
+        // Per conformance service ABI: r6 must be cleared to 0 on success.
+        state: { ...s, registers: Object.assign([], s.registers, { 6: 0n, 7: c }) }, 
+        ok: true 
+    };
 }
 
 
-// B.6 (info general function) ->  (m) -> GP 0.7.2 encoding:
-// E(a_c, E8(a_b, a_t, a_g, a_m, a_o), E4(a_i), E8(a_f), E4(a_r, a_a, a_p))
-// Total = 32+8+8+8+8+8+4+8+4+4+4 = 96 bytes
+// B.6 (info general function) -->  (m) --> E(tc,tb,tt,tg,tm,to,ti) encoder
 export function encodeInfoHelper(sa: ServiceAccount): Uint8Array {
-  const out = new Uint8Array(INFO_BYTES); // 96 bytes
+  const out = new Uint8Array(INFO_BYTES);
   let p = 0;
 
-  // a_c — 32-byte code hash (written as big-endian bytes = original hash byte order)
+  // tc — 32-byte root code-hash
   const tc = sa.rootCodeHash > 0n
     ? ((): Uint8Array => {
-      const hex = sa.rootCodeHash.toString(16).padStart(64, '0');
-      const b = new Uint8Array(32);
-      for (let i = 0; i < 32; i++)
-        b[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
-      return b;
-    })()
+        const b = new Uint8Array(32);
+        // rootCodeHash is a 256-bit bigint; write 32 little-endian bytes
+        for (let i = 0; i < 32; i++)
+          b[i] = Number((sa.rootCodeHash >> BigInt(i * 8)) & 0xFFn);
+        return b;
+      })()
     : new Uint8Array(32);
   out.set(tc, p); p += 32;
-
-  // a_b — balance (u64)
-  out.set(toLE(sa.balance & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;
-
-  // a_t — threshold balance (u64, computed)
-  //   B_S=100, B_I=10, B_L=1
-  const storageCount = sa.storageItems ?? 0;
-  const storageBytes = sa.storedOctets ?? 0n;
-  const gratis = sa.freeAllowance ?? 0n;
-  const threshold = sa.threshold ?? (() => {
-    const raw = 100n + 10n * BigInt(storageCount) + storageBytes - gratis;
-    return raw > 0n ? raw : 0n;
-  })();
-  out.set(toLE(threshold & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;
-
-  // a_g — accumulateMinGas (u64)
-  out.set(toLE(sa.gasAccumulate, 8), p); p += 8;
-
-  // a_m — onTransferMinGas (u64)
-  out.set(toLE(sa.gasOnTransfer, 8), p); p += 8;
-
-  // a_o — stored octets (u64)
-  out.set(toLE(storageBytes, 8), p); p += 8;
-
-  // a_i — storage items (u32)
-  out.set(toLE(BigInt(storageCount), 4), p); p += 4;
-
-  // a_f — free allowance (u64)
-  out.set(toLE(gratis, 8), p); p += 8;
-
-  // a_r — creation timeslot (u32)
-  out.set(toLE(BigInt(sa.createdAt ?? 0), 4), p); p += 4;
-
-  // a_a — last accumulation timeslot (u32)
-  out.set(toLE(BigInt(sa.lastAccSlot ?? 0), 4), p); p += 4;
-
-  // a_p — parent service ID (u32)
-  out.set(toLE(BigInt(sa.parentId ?? 0), 4), p); p += 4;
+  out.set(toLE(sa.balance & 0xFFFF_FFFF_FFFF_FFFFn, 8), p); p += 8;  // tb — 128-bit balance (hi | lo limbs) -- lo 64
+  out.set(toLE(sa.balance >> 64n, 8), p); p += 8;     // hi 64
+  out.set(toLE(sa.ticketNext ?? 0n, 8), p); p += 8;  // tt — ticketNext (64)
+  out.set(toLE(sa.gasAccumulate, 8), p); p += 8;     // tg — gasAccumulate (64)
+  out.set(toLE(sa.gasOnTransfer, 8), p); p += 8;     // tm — gasOnTransfer (64)
+  out.set(toLE(BigInt(sa.coresOffset ?? 0), 4) , p); p += 4;     // to — coresOffset (32)
+  out.set(toLE(BigInt(sa.ticketIndex ?? 0), 4), p);     // ti — ticketIndex (32)
 
   return out;
 }
-
+  
 
 // checkpoint helper
 export function checkpointAcc(env: { acc: AccumulateContext }) {
@@ -175,8 +131,8 @@ export function checkpointAcc(env: { acc: AccumulateContext }) {
 
 
 export function nextIdInRing(current: bigint): bigint {
-
-  const off = (current - RING_START + RING_SPAN) % RING_SPAN;
+  
+  const off   = (current - RING_START + RING_SPAN) % RING_SPAN;
   return RING_START + ((off + STEP) % RING_SPAN);
 }
 
@@ -193,11 +149,11 @@ export function nextIdInRing(current: bigint): bigint {
 // }
 
 export function checkAlloc(env: HostEnvInterface, i: bigint): bigint {
-  let candidate = i;
-  const xe = env.acc?.allocator?.env as any;
-  for (; ;) { // loop until we find a free candidate
-    const staged = xe?.deltas?.has?.(candidate) ?? false;
-    const live = env.hasService?.(candidate) ?? false;
+    let candidate = i;
+    const xe = env.acc?.allocator?.env as any;
+    for (;;) { // loop until we find a free candidate
+    const staged  = xe?.deltas?.has?.(candidate) ?? false;
+    const live    = env.hasService?.(candidate) ?? false;
     const deleted = xe?.deleted?.has?.(candidate) ?? false;
     if (!staged && !live && !deleted) return candidate;
     candidate = nextIdInRing(candidate);
@@ -219,36 +175,36 @@ export const decodeDesignationsVector = (v: Uint8Array): DecodedDesignations | n
   const designations: DesignationMap = new Map();
   const entries = new Map<ServiceId, DesignationEntry>();
 
-  for (let i = 0; i < v.length; i += BYTES_PER_SLOT) { // for each 336-byte slot 
+  for (let i = 0; i< v.length; i += BYTES_PER_SLOT) { // for each 336-byte slot 
 
     const slotIdx = i / BYTES_PER_SLOT;
 
     const destId = fromLE(v, i, 8);
 
     designations.set(slotIdx, destId);
-
-
-    // v.subarray(i, i + BYTES_PER_SLOT)); 
-    // we set the index to the bigint value at offset i
-    if (!entries.has(destId)) {
-      entries.set(destId, {
-        boundCodeHash32: new Uint8Array(0),
-        role: 0,
-        witnessBaseOffset: 0,
-        witnessIndex: new Map()
+    
+    
+      // v.subarray(i, i + BYTES_PER_SLOT)); 
+      // we set the index to the bigint value at offset i
+      if (!entries.has(destId)) {
+        entries.set(destId, {
+          boundCodeHash32: new Uint8Array(0),
+          role: 0,
+          witnessBaseOffset: 0,
+          witnessIndex: new Map()
       });
+      }
     }
-  }
-
-  return { designations, entries };
-};
+  
+    return { designations, entries };
+  };
 
 
 // Decode [x,y] from the 16-byte payload (little-endian 64-bit each)
 export const readU64LE = (u: Uint8Array, o: number) =>
-  (BigInt(u[o + 0])) | (BigInt(u[o + 1]) << 8n) | (BigInt(u[o + 2]) << 16n) | // bitwise OR combining bits
-  (BigInt(u[o + 3]) << 24n) | (BigInt(u[o + 4]) << 32n) | (BigInt(u[o + 5]) << 40n) |
-  (BigInt(u[o + 6]) << 48n) | (BigInt(u[o + 7]) << 56n);
+  (BigInt(u[o+0])      )  | (BigInt(u[o+1]) <<  8n) | (BigInt(u[o+2]) << 16n) | // bitwise OR combining bits
+  (BigInt(u[o+3]) << 24n) | (BigInt(u[o+4]) << 32n) | (BigInt(u[o+5]) << 40n) |
+  (BigInt(u[o+6]) << 48n) | (BigInt(u[o+7]) << 56n);
 
 
 export const zeroService = (): ServiceAccount => ({
@@ -262,7 +218,7 @@ export const zeroService = (): ServiceAccount => ({
 export const cloneObj = <T>(o?: T) => (o ? { ...o } : undefined);
 export const cloneMap = <K, V>(m?: Map<K, V>) => new Map<K, V>(m ?? []);
 export const cloneSet = <T>(s?: Set<T>) => new Set<T>(s ?? []);
-export const cloneU8 = (u?: Uint8Array) => (u ? u.slice() : undefined);
+export const cloneU8  = (u?: Uint8Array) => (u ? u.slice() : undefined);
 
 // for designate handler
 export const cloneEntry = (e: DesignationEntry) => ({
@@ -270,7 +226,7 @@ export const cloneEntry = (e: DesignationEntry) => ({
   role: e.role,
   witnessBaseOffset: e.witnessBaseOffset,
   witnessIndex: e.witnessIndex
-    ? new Map([...e.witnessIndex].map(([k, v]) => [k, { x: v.x, y: v.y }]))
+    ? new Map([...e.witnessIndex].map(([k,v]) => [k, { x: v.x, y: v.y }]))
     : undefined,
 });
 
@@ -302,60 +258,4 @@ export function hydrateAccEnv(xeLike: Partial<AccEnv> | undefined): AccEnv {
     designationEntries:
       xeLike?.designationEntries instanceof Map ? xeLike.designationEntries : new Map(),
   };
-}
-
-
-// GP 9.8
-const PREIMAGE_OVERHEAD = 81n;   //  preimage entry
-const STORAGE_OVERHEAD = 34n;    // storage entry (32-byte key hash + 2 encoding bytes)
-
-export function computeThresholdBalance(xs: ServiceAccount): bigint {
-  const preimageCount = coerceU64(xs.preimages?.size ?? 0);
-  const storageCount = coerceU64(xs.storage?.size ?? 0);
-  const ai = 2n * preimageCount + storageCount;
-
-  // a_o = sum of (81 + blob_len) for preimages + sum of (34 + key_len + value_len) for storage
-  let ao = 0n;
-
-  // Preimage octets: 81 + blob length for each
-  if (xs.preimages) {
-    for (const [_hash, blob] of xs.preimages) {
-      ao += PREIMAGE_OVERHEAD + coerceU64(blob.length);
-    }
-  }
-
-
-  if (xs.storage) {
-    for (const [keyHex, value] of xs.storage) {
-      const keyLen = coerceU64(keyHex.length / 2);
-      const valueLen = coerceU64(value.length);
-      ao += STORAGE_OVERHEAD + keyLen + valueLen;
-    }
-  }
-
-  const at = coerceU64(BS) + coerceU64(BI) * ai + coerceU64(BL) * ao;
-  return at > 0n ? at : 0n;
-}
-
-/**
- * Compute threshold balance after a proposed storage write.
- * Returns the new a_t if this write were applied.
- */
-export function computeThresholdAfterWrite(
-  xs: ServiceAccount,
-  keyHex: string,
-  prevValue: Uint8Array | undefined,
-  newValue: Uint8Array
-): bigint {
-  // Clone the storage map with the proposed write
-  const newStorage = new Map(xs.storage ?? new Map());
-  newStorage.set(keyHex, newValue);
-
-  // Create a temporary account view with the new storage
-  const projected: ServiceAccount = {
-    ...xs,
-    storage: newStorage,
-  };
-
-  return computeThresholdBalance(projected);
 }

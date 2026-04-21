@@ -30,12 +30,13 @@ import {
 } from './protocol';
 import { Block } from '../types/types';
 import { deserializeState } from '../state/serialization/deserialize';
-import { computeMerkleRoot } from '../state/commit';
 import { State } from '../state/types';
 import { serializeState } from '../state/serialization/chapters';
 import { toHex } from '../utils';
 import { createMemTrieDB } from '../state/trie/mem_store';
 import { buildTrieRoot } from '../state/trie/builder';
+import { applyBlockStf } from '../stf/applyBlockStf';
+import { stateToBlockState, blockStateToState, blockToBlockInput } from './stateConvert';
 
 // App identity
 const APP_NAME = 'jammy';
@@ -82,14 +83,20 @@ function handleConnection(socket: net.Socket): void {
 
       try {
         const msg = decodeMessage(body);
-        const response = handleMessage(session, msg);
-        if (response) {
-          socket.write(frameMessage(response));
-        }
+        handleMessage(session, msg).then((response) => {
+          if (response) {
+            socket.write(frameMessage(response));
+          }
+        }).catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          console.error('[fuzzer] Message handling error:', message);
+          const errResponse = encodeError(`Internal error: ${message}`);
+          socket.write(frameMessage(errResponse));
+        });
       } catch (err: unknown) {
         const message = err instanceof Error ? err.message : String(err);
-        console.error('[fuzzer] Message handling error:', message);
-        const errResponse = encodeError(`Internal error: ${message}`);
+        console.error('[fuzzer] Message decode error:', message);
+        const errResponse = encodeError(`Decode error: ${message}`);
         socket.write(frameMessage(errResponse));
       }
     }
@@ -107,7 +114,7 @@ function handleConnection(socket: net.Socket): void {
 /**
  * Process a decoded message and return the response body (without length prefix).
  */
-function handleMessage(session: SessionState, msg: FuzzerMessage): Uint8Array | null {
+async function handleMessage(session: SessionState, msg: FuzzerMessage): Promise<Uint8Array | null> {
   switch (msg.tag) {
     case TAG_PEER_INFO:
       return handlePeerInfo(session, msg.peer_info);
@@ -170,15 +177,38 @@ function handleInitialize(
   return encodeStateRoot(root);
 }
 
-function handleImportBlock(session: SessionState, block: Block): Uint8Array {
+async function handleImportBlock(session: SessionState, block: Block): Promise<Uint8Array> {
   if (!session.state) {
     return encodeError('No state initialized');
   }
 
   try {
-    // TODO: Wire up applyBlockStf when State → BlockState mapping is complete.
     console.log(`[fuzzer] ImportBlock: slot=${block.header.slot}`);
-    return encodeError('Block processing not yet implemented');
+
+    // Convert State → BlockState for STF processing
+    const blockState = stateToBlockState(session.state);
+    const blockInput = blockToBlockInput(block);
+
+    // Run all 9 STFs in GP order
+    const result = await applyBlockStf(blockState, blockInput);
+
+    // Convert BlockState back to State
+    session.state = blockStateToState(result.postState, session.state);
+
+    // Re-serialize state to KVs and compute new state root
+    session.kvs = serializeState(session.state);
+
+    const kvs32: [Uint8Array, Uint8Array][] = session.kvs.map(([k, v]) => {
+      const key32 = new Uint8Array(32);
+      key32.set(k);
+      return [key32, v] as [Uint8Array, Uint8Array];
+    });
+
+    const { root } = computeMerkleRoot32(kvs32);
+    session.stateRoot = root;
+
+    console.log(`[fuzzer] Post-block state root: ${toHex(root)}`);
+    return encodeStateRoot(root);
   } catch (err: unknown) {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[fuzzer] Block import error: ${message}`);

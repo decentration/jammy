@@ -11,33 +11,12 @@ beforeAll(() => {
 });
 
 describe("Safrole STF conformance", () => {
-  const testFiles = [
-    "enact-epoch-change-with-no-tickets-1",
-    "enact-epoch-change-with-no-tickets-2",
-    "enact-epoch-change-with-no-tickets-3",
-    "enact-epoch-change-with-no-tickets-4",
-    "enact-epoch-change-with-padding-1",
-    "publish-tickets-no-mark-1",
-    "publish-tickets-no-mark-2",
-    "publish-tickets-no-mark-3",
-    "publish-tickets-no-mark-4",
-    "publish-tickets-no-mark-5",
-    "publish-tickets-no-mark-6",
-    "publish-tickets-no-mark-7",
-    "publish-tickets-no-mark-8",
-     "publish-tickets-no-mark-9",
-    "publish-tickets-with-mark-1",
-    "publish-tickets-with-mark-2",
-    "publish-tickets-with-mark-3",
-    "publish-tickets-with-mark-4",
-    "publish-tickets-with-mark-5",
-    "skip-epoch-tail-1",
-    "skip-epochs-1"
-  ];
+  const vectorDir = path.join(JAM_TEST_VECTORS, "stf", "safrole", CHAIN_TYPE);
+  const testFiles = fs.readdirSync(vectorDir).filter(f => f.endsWith(".json")).sort();
 
   testFiles.forEach((fileName) => {
     it(`should pass ${fileName}`, () => {
-      const filePath = path.join(`${JAM_TEST_VECTORS}/stf//safrole`, `${CHAIN_TYPE}`, fileName.concat('.json'));
+      const filePath = path.join(vectorDir, fileName);
       const rawJson = fs.readFileSync(filePath, "utf8");
 
       const { input, pre_state, output, post_state } = JSON.parse(rawJson);

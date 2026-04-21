@@ -5,17 +5,13 @@ import { convertToReadableFormat, toHex } from "../../../utils";
 import { CHAIN_TYPE, JAM_TEST_VECTORS } from "../../../consts";
 
 describe("History STF conformance", () => {
-  const testFiles = [
-    "progress_blocks_history-1.json",
-    "progress_blocks_history-2.json",
-    "progress_blocks_history-3.json",
-    "progress_blocks_history-4.json",
-  ];
+  const vectorDir = path.join(JAM_TEST_VECTORS, "stf", "history", CHAIN_TYPE);
+  const testFiles = fs.readdirSync(vectorDir).filter(f => f.endsWith(".json")).sort();
 
   testFiles.forEach((fileName) => {
     it(`should pass ${fileName}`, () => {
       // 1) read JSON
-      const filePath = path.join(`${JAM_TEST_VECTORS}/stf//history`, `${CHAIN_TYPE}`, fileName);
+      const filePath = path.join(vectorDir, fileName);
       
       const rawJson = fs.readFileSync(filePath, "utf8");
 

@@ -3,8 +3,7 @@ import { hash } from "../../utils/crypto";
 
 // Node encoders — MSB-first bit ordering per GP 0.7.2 Appendix D
 //
-// bits defined as MSB-first
-// Branch (D.3): [0] ⌢ bits(l)_1... ⌢ bits(r)  — bit 0 (MSB) cleared
+// Branch (D.3): [0] ⌢ bits(l)_1... ⌢ bits(r) — bit 0 (MSB) cleared
 // Leaf embedded (D.4): [1,0] ⌢ bits(E1(|v|))_2... ⌢ bits(k) ⌢ bits(v) ⌢ [0,...]
 // Leaf regular (D.4): [1,1,0,0,0,0,0,0] ⌢ bits(k) ⌢ bits(H(v))
 

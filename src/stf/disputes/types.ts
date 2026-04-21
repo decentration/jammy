@@ -78,6 +78,8 @@ export enum ErrorCode {
   BAD_JUDGEMENT_AGE = "bad_judgement_age",
   BAD_VALIDATOR_INDEX = "bad_validator_index",
   BAD_SIGNATURE = "bad_signature",
+  BAD_GUARANTOR_KEY = "bad_guarantor_key",
+  BAD_AUDITOR_KEY = "bad_auditor_key",
 }
 
 export const DISPUTES_ERROR_CODES: ErrorCode[] = [

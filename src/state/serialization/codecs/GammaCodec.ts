@@ -36,7 +36,7 @@ const decode: Codec<Gamma>[1] = (data): Gamma => {
   const gamma_k = ValidatorsInfoCodec.dec(bytes.subarray(offset, offset += 2016));
 
   // decode gamma_z (exactly 144 bytes)
-  const gamma_z = BandersnatchRingRootCodec.dec(bytes.subarray(offset, offset += 144));
+  const gamma_z = bytes.slice(offset, offset += 144);
 
   // decode gamma_s (TicketsOrKeys discriminated union)
   const { value: gamma_s, bytesUsed: usedGammaS } =

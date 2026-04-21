@@ -7,44 +7,32 @@ import { getMergedXs, getStagedOnly } from "../accumulate/helpers";
 
 export const infoHandler: HostCallHandler = (s, _id, env) => {
   const rawId = BigInt.asUintN(64, s.registers[7]);
-  const dest = Number(s.registers[8]); // destination offset (o)
-  // 0.7.2: offset register changed from r11 to r9, length from r12 to r10
-  const reqF = Number(s.registers[9] ?? 0n);   // (f) offset into vector
-  const reqL = Number(s.registers[10] ?? 0n);  // (l) requested length
+  const dest  = Number(s.registers[8]); // destination offset (o)
+  const reqF  = Number(s.registers[11] ?? 0n);   // (f)
+  const reqL  = Number(s.registers[12] ?? 0n);   // (l)
 
   // branching for (a)
   const xsId = env.acc?.allocator?.env?.currentServiceId;
   const targetId = (rawId === NONE ? xsId : rawId);
 
-  if (process.env.JAM_DEBUG_INFO === "1") {
-    console.log(`[infoHandler] ENTRY: rawId=${rawId}, xsId=${xsId}, targetId=${targetId}, dest=${dest}`);
-  }
-
   let acct: ServiceAccount | undefined;
   if (targetId === undefined) {
     acct = undefined;
   } else if (targetId !== undefined) {
-    acct = getStagedOnly(env, targetId);
-  }
+  acct = getStagedOnly(env, targetId);
+}
 
   if (!acct) {
-    if (process.env.JAM_DEBUG_INFO === "1") {
-      console.log(`[infoHandler] acct undefined, returning NONE`);
-    }
     // wehn v is empty, write nothing to memory
     const r = s.registers.slice();
     r[7] = NONE;
     return { state: { ...s, registers: r }, ok: true };
   }
-
+  
   // encode service info (80 bytes with our helper)
   const v = (env.encodeInfo ?? encodeInfoHelper)(acct);
   const vLength = v.length;
-  if (process.env.JAM_DEBUG_INFO === "1") {
-    console.log(`[infoHandler] vLength=${vLength} expected=80 hasCustomEncoder=${!!env.encodeInfo}`);
-    console.log(`[infoHandler] bytes=${Buffer.from(v).toString('hex')}`);
-  }
-
+  
   const f = Math.min(reqF, vLength);
   const l = Math.min(reqL, vLength - f);
 
@@ -58,7 +46,7 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
     s1 = next;
   }
 
-  // GP v0.7.2: only r7 ← |v| (vector length), no other registers modified
+  // r7 <- vLength
   const r = s1.registers.slice();
   r[7] = BigInt(vLength);
   return { state: { ...s1, registers: r }, ok: true };

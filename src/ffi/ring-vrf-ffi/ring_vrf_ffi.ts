@@ -40,6 +40,11 @@ const {
       "buffer" // outVrf(32)
     ]
   },
+  // Extract IETF VRF output (Y) from 96-byte Bandersnatch signature
+  ring_vrf_ffi_ietf_output: {
+    returns: FFIType.i32,
+    args: ["buffer", "i32", "buffer"],
+  },
   // free => free(pointer, int)
   ring_vrf_ffi_free: {
     returns: FFIType.void,
@@ -160,24 +165,32 @@ export function ringVrfVerify(
   return { ok, vrfOutput: outVrfBuf };
 }
 
-if (import.meta.main) {
+/**
+ * Extract VRF output Y(sig) from a 96-byte IETF Bandersnatch VRF signature.
+ * Uses Bun FFI when available, falls back to CLI binary under Node/Jest.
+ */
+export function ietfVrfOutput(signature: Uint8Array): Uint8Array {
   try {
-    const ringKeysStr = [
-    "5e465beb01dbafe160ce8216047f2155dd0569f058afd52dcea601025a8d161d",
-    "3d5e5a51aab2b048f8686ecd79712a80e3265a114cc73f14bdb2a59233fb66d0",
-    "aa2b95f7572875b0d0f186552ae745ba8222fc0b5bd456554bfe51c68938f8bc",
-    "7f6190116d118d643a98878e294ccf62b509e214299931aad8ff9764181a4e33",
-    "48e5fcdce10e0b64ec4eebd0d9211c7bac2f27ce54bca6f7776ff6fee86ab3e3",
-    "f16e5352840afb47e206b5c89f560f2611835855cf2e6ebad1acc9520a72591d",
-    ].join(" ");
-    const ringSize = 6;
-
-    const result = aggregator(ringKeysStr, ringSize, srsPathStr);
-    console.log("Aggregator length =", result.length);
-    console.log("Aggregator bytes (hex) =", Buffer.from(result).toString("hex"));
-  } catch (err) {
-    console.error("Error:", err);
-  } finally {
-    close();
+    const outVrfBuf = new Uint8Array(32);
+    const ret = symbols.ring_vrf_ffi_ietf_output(
+      signature,
+      signature.length,
+      outVrfBuf
+    );
+    if (ret !== 1) {
+      throw new Error("FFI call returned failure");
+    }
+    return outVrfBuf;
+  } catch {
+    // Fallback: use CLI binary (for Node/Jest where bun:ffi is mocked)
+    const { execSync } = require('child_process');
+    const hexIn = Buffer.from(signature).toString('hex');
+    const path = require('path');
+    const binPath = path.join(__dirname, '../../../ring-vrf/target/release/vrf-output');
+    const result = execSync(`echo ${hexIn} | ${binPath}`, { encoding: 'utf-8' }).trim();
+    return Uint8Array.from(Buffer.from(result, 'hex'));
   }
 }
+
+// CLI entrypoint removed — was using import.meta.main (Bun-only, breaks CJS/Jest).
+// To test aggregator manually, call aggregator() directly from a Bun script.

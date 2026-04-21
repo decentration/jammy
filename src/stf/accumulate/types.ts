@@ -120,6 +120,7 @@ export type PreimagesStatus = PreimagesStatusItem[];
 
 export interface PreimagesStatusItem {
     hash: OpaqueHash,
+    length: number,    // u32 — preimage length in octets (9.2: key is (H, NL))
     status: number[],  // sequence of u32s TimeSlots between 0 and 3
 }
 

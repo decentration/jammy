@@ -235,6 +235,15 @@ export function applyDisputesStf(
       };
     }
 
+    // GP 10.16: culprit key must be in kappa or lambda
+    const keyInKappa = postState.kappa.some(v => arrayEqual(v.ed25519, key));
+    const keyInLambda = postState.lambda.some(v => arrayEqual(v.ed25519, key));
+    if (!keyInKappa && !keyInLambda) {
+      return {
+        output: { err: ErrorCode.BAD_GUARANTOR_KEY },
+        postState: preState,
+      };
+    }
 
     const pubEdKey = key;
 
@@ -276,8 +285,18 @@ export function applyDisputesStf(
       };
     }
 
+    // GP 10.18: fault key must be in kappa or lambda
+    const fKeyInKappa = postState.kappa.some(v => arrayEqual(v.ed25519, key));
+    const fKeyInLambda = postState.lambda.some(v => arrayEqual(v.ed25519, key));
+    if (!fKeyInKappa && !fKeyInLambda) {
+      return {
+        output: { err: ErrorCode.BAD_AUDITOR_KEY },
+        postState: preState,
+      };
+    }
+
     // signature check for faults
-    const pubEdKey = key; 
+    const pubEdKey = key;
 
     const message = buildDisputeMessageFault(target, vote);
     if (!verifyDisputeSignature(message, signature, pubEdKey)) {

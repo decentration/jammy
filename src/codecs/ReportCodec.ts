@@ -38,16 +38,14 @@ export const ReportCodec: Codec<Report> = [
     const encAuthHash = Bytes(32).enc(report.authorizer_hash);
     // console.log("encAuthHash", Buffer.from(encAuthHash).toString("hex"));
 
-    // 5) newly added auth-gas-used (u64)
+    // 5) auth_gas_used (protocol int) — GP 11.2: g
     const encAuthGasUsed = encodeProtocolInt(coerceU64(report.auth_gas_used));
 
     // 6) encode auth_output with VarLenBytesCodec
     const encAuthOutput = VarLenBytesCodec.enc(report.auth_output);
 
-    // console.log("encAuthOutput", encAuthOutput);
-    // 7) encode segment_root_lookup with Vector(Bytes(32))
+    // 7) encode segment_root_lookup with DiscriminatorCodec(SegmentItemCodec)
     const encSegLookup = DiscriminatorCodec(SegmentItemCodec).enc(report.segment_root_lookup);
-    // log string hex
 
     // 8) encode results with DiscriminatorCodec(ResultCodec)
     const encResults = DiscriminatorCodec(ResultCodec, { minSize: 1, maxSize: 16 }).enc(report.results);
@@ -84,16 +82,15 @@ export const ReportCodec: Codec<Report> = [
     out.set(encAuthHash, offset);
     offset += encAuthHash.length;
 
-    out.set(encAuthGasUsed, offset);     
+    out.set(encAuthGasUsed, offset);
     offset += encAuthGasUsed.length;
 
-    // console.log("encAuthOutput", encAuthOutput);
     out.set(encAuthOutput, offset);
     offset += encAuthOutput.length;
 
     out.set(encSegLookup, offset);
     offset += encSegLookup.length;
-    
+
     out.set(encResults, offset);
     
     return out;
@@ -153,29 +150,21 @@ export const ReportCodec: Codec<Report> = [
     // log offset
     console.log("authorizer_hash", Buffer.from(authorizer_hash).toString("hex"));
 
-    // 5) decode auth_gas_used (u64) in C.5/6 encoder
-    if (offset + 8 > uint8.length) throw new Error("ReportCodec: not enough bytes for auth_gas_used");
+    // 5) decode auth_gas_used (protocol int)
     {
       const slice = uint8.slice(offset);
       const { value, bytesRead } = decodeProtocolIntBig(slice);
       offset += bytesRead;
       var auth_gas_used = value;
     }
-     
-      // log offset
-    console.log("auth_gas_used", auth_gas_used);
 
-    // 6) decode auth_output with VarLenBytesCodec  
+    // 6) decode auth_output with VarLenBytesCodec
     const { value: authOutputVal, bytesUsed } = decodeWithBytesUsed(
       VarLenBytesCodec,
       uint8.slice(offset)
     );
     offset += bytesUsed;
     var auth_output = authOutputVal;
-
-    // log offset
-    console.log("auth_output", convertToReadableFormat(auth_output), ' offset=', offset, ' total=', uint8.length);
-
 
     // 7) decode segment_root_lookup => SegmentArrayCodec
     const { value: segLookup, bytesUsed: segBytesUsed } = decodeWithBytesUsed(
@@ -185,7 +174,7 @@ export const ReportCodec: Codec<Report> = [
     offset += segBytesUsed;
     var segment_root_lookup = segLookup;
 
-    // 8) decode results with DiscriminatorCodec(ResultCodec)    
+    // 8) decode results with DiscriminatorCodec(ResultCodec)
     const { value: resultsVal, bytesUsed: resultBytesUsed } = decodeWithBytesUsed(
       DiscriminatorCodec(ResultCodec),
       uint8.slice(offset)

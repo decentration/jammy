@@ -39,21 +39,18 @@ export function updateStatistics(
       postState.cores_statistics[coreIndex] = coreStats;
     }
   
+    // GP 13.10
+    coreStats.bundle_size += report.package_spec.length;
+
     // 2) Accumulate stats for each result item in the work report
+    // GP 13.9
     for (const item of report.results) {
       // i) For the core
-      coreStats.gas_used = addGas(coreStats.gas_used, item.refine_load.gas_used);     
+      coreStats.gas_used = addGas(coreStats.gas_used, item.refine_load.gas_used);
       coreStats.imports += item.refine_load.imports;
       coreStats.extrinsic_count += item.refine_load.extrinsic_count;
       coreStats.extrinsic_size += item.refine_load.extrinsic_size;
       coreStats.exports += item.refine_load.exports;
-      coreStats.bundle_size = report.package_spec.length;
-  
-      // TODO "da_load" maybe means total on-chain data => bundle + extrinsic size
-    //   coreStats.da_load += report.package_spec.length + item.refine_load.extrinsic_size;
-  
-      // "popularity" could be how many validators signed
-    //   coreStats.popularity += signaturesCount;
   
       // ii) For the service
       // Find or create the matching service entry in `postState.services_statistics`

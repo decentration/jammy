@@ -11,14 +11,18 @@
  */
 
 import { u32 } from 'scale-ts';
-import { BlockItemCodec, EntropyBufferCodec, ValidatorsInfoCodec } from '../../codecs';
-import { AuthPoolCodec } from '../../codecs/AuthPools/AuthPoolCodec';
+import { EntropyBufferCodec, ValidatorsInfoCodec } from '../../codecs';
+import { RecentBlocksCodec } from '../../stf/history/codecs/RecentBlocksCodec';
+import { AuthPoolsCodec } from '../../codecs/AuthPools/AuthPoolsCodec';
 import { PrivilegesCodec } from '../../stf/accumulate/codecs/PrivilegesCodec';
 import { ReadyQueueCodec } from '../../stf/accumulate/codecs/ReadyQueueCodec';
 import { AuthQueueCodec } from '../../stf/authorizations/codecs/AuthQueues/AuthQueueCodec';
 import { RecordsCodec } from '../../stf/disputes/codecs/RecordsCodec';
 import { TimeSlotCodec } from '../../stf/safrole/types';
 import { StatisticsCodec } from '../../stf/statistics/codecs/StatisticsCodec';
+import { CoresStatisticsCodec } from '../../codecs/CoresStatisticsCodec';
+import { ServicesStatisticsCodec } from '../../codecs/ServicesStatisticsCodec';
+import { decodeWithBytesUsed } from '../../codecs';
 import { State } from '../types';
 import { GammaCodec } from './codecs/GammaCodec';
 import { PendingReportsCodec } from './codecs/PendingReportsCodec';
@@ -169,13 +173,13 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
       const chapterId = key[0];
       switch (chapterId) {
         case ChapterID.AuthorizationsPool:
-          partial.authorization = AuthPoolCodec.dec(value);
+          partial.authorization = AuthPoolsCodec.dec(value) as any;
           break;
         case ChapterID.AuthorizationQueue:
           partial.coreQueue = AuthQueueCodec.dec(value);
           break;
         case ChapterID.RecentBlocks:
-          partial.recentBlocks = BlockItemCodec.dec(value);
+          partial.recentBlocks = RecentBlocksCodec.dec(value) as any;
           break;
         case ChapterID.Gamma:
           partial.gamma = GammaCodec.dec(value);
@@ -204,9 +208,22 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
         case ChapterID.PrivilegedServices:
           partial.privilegedServices = PrivilegesCodec.dec(value);
           break;
-        case ChapterID.ValidatorStats:
-          partial.validatorStatistics = StatisticsCodec.dec(value);
+        case ChapterID.ValidatorStats: {
+          // D.2
+          // Decode vals_curr + vals_last first, then cores + services
+          const { value: flat, bytesUsed: flatUsed } = decodeWithBytesUsed(StatisticsCodec, value);
+          let statsOffset = flatUsed;
+          const { value: cores, bytesUsed: coresUsed } = decodeWithBytesUsed(CoresStatisticsCodec, value.slice(statsOffset));
+          statsOffset += coresUsed;
+          const { value: services, bytesUsed: _svcUsed } = decodeWithBytesUsed(ServicesStatisticsCodec, value.slice(statsOffset));
+          partial.validatorStatistics = {
+            vals_curr: flat.vals_curr_stats,
+            vals_last: flat.vals_last_stats,
+            cores,
+            services,
+          };
           break;
+        }
         case ChapterID.ReadyQueue:
           partial.workReports = ReadyQueueCodec.dec(value);
           break;
@@ -214,10 +231,8 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
           partial.workPackages = AccumulatedQueueCodec.dec(value);
           break;
         case ChapterID.ServiceCodeMapping:
-          // TODO: decode θ — sorted list of (E4(s), E(h)) pairs
-          // Store raw for now
-          // Raw bytes stored on partial — not part of State type yet
-          (partial as Record<string, unknown>)._theta_raw = value;
+          // θ — store raw encoding for passthrough
+          partial._theta_raw = value;
           break;
         default:
           console.warn(`[deserializeState] Unknown C1 chapter ${chapterId}`);
@@ -246,14 +261,14 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
     const header = serviceHeaders.get(svcId) ?? { code_hash: new Uint8Array(32), balance: 0n };
     const c3s = serviceC3Entries.get(svcId) ?? [];
 
-    // Store C3 entries as raw storage pairs for now
-    // The trie key IS the key, and the value IS the value
+    // C3 entries contain H(h) in the key — we can't reverse to classify
+    // storage vs preimage vs lookup. Store as raw for direct passthrough.
     const data: ServiceInnerData = {
-      storage: c3s.map(([k, v]) => [k, v] as [Uint8Array, Uint8Array]),
+      storage: [],
       preimages: [],
       lookup: [],
     };
-    services[svcId] = { header, data };
+    services[svcId] = { header, data, _rawC3: c3s };
   }
 
   // State.services is typed as ServiceAccount (singular) but functionally holds

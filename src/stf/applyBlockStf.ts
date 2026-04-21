@@ -35,6 +35,15 @@ import { PerformanceRecord } from './statistics/types';
 import { PreimagesOutput, AccountsMapEntry } from './preimages/types';
 import { ReportsOutput, Entropy } from './reports/types';
 import { Output as AssurancesOutput } from './types';
+import { CORES_COUNT, AUTH_QUEUE_SIZE } from '../consts';
+import { HeaderCodec } from '../codecs/HeaderCodec';
+import { hash } from '../utils/crypto';
+import { toHex } from '../utils';
+import { ietfVrfOutput } from '../ffi/ring-vrf-ffi/ring_vrf_ffi';
+import { concatAll } from '../codecs/utils';
+import { makeStateKey } from '../state/serialization/key';
+import { u32 } from 'scale-ts';
+import { WG } from '../risc-pvm/interpreter/host/consts';
 
 // Full block state — Each STF expects a subset of these fields as its preState.
 export interface BlockState {
@@ -82,6 +91,9 @@ export interface BlockState {
   // Statistics
   vals_curr_stats: PerformanceRecord[];         // current epoch validator stats
   vals_last_stats: PerformanceRecord[];         // previous epoch validator stats
+
+  // Carried between blocks
+  _theta_raw?: Uint8Array;                      // θ raw encoding
 }
 
 export interface BlockInput {
@@ -130,28 +142,54 @@ export async function applyBlockStf(
     iota: state.iota,
     post_offenders: state.post_offenders,
   };
+  // GP 6.22: η₀' = H(η₀ ⌢ Y(HV)) — extract 32-byte VRF output from 96-byte signature
+  const entropyY = ietfVrfOutput(header.entropy_source);
   const safroleInput = {
     slot: header.slot,
-    entropy: header.entropy_source,
+    entropy: entropyY,
     extrinsic: extrinsic.tickets,
   };
   const safroleResult = applySafroleStf(safrolePreState, safroleInput);
   Object.assign(state, safroleResult.postState);
 
-  // 2. Authorizations
-  const authPreState = {
-    auth_pools: state.auth_pools,
-    auth_queues: state.auth_queues,
-  };
-  const authInput = {
-    slot: header.slot,
-    auths: [], // TODO: extract from block/state
-  };
-  const authResult = applyAuthorizationsStf(authPreState, authInput);
-  state.auth_pools = authResult.postState.auth_pools;
-  state.auth_queues = authResult.postState.auth_queues;
+  // 2. Authorizations — GP 8.2: guaranteed reports depends on post-accumulate queue
+  // so the actual auth pool update is deferred to after Accumulate (7b).
+  // Save original auth_pools for Reports' auth hash check (GP 11.29).
 
   // 3. Preimages
+  // Before running Preimages STF, populate lookup_meta from _rawC3 entries
+  // so the STF can verify preimage solicitations (GP 9.2).
+  // For each preimage in the extrinsic, compute the expected lookup C3 trie key
+  // and check if it exists in the service's _rawC3;
+  if (extrinsic.preimages.length > 0) {
+    for (const p of extrinsic.preimages) {
+      const acct = state.accounts.find((a: any) => a.id === p.requester) as any;
+      if (!acct) continue;
+      if (acct.data.lookup_meta && acct.data.lookup_meta.length > 0) continue;
+      const rawC3: [Uint8Array, Uint8Array][] = (acct.data as any)?._rawC3 ?? [];
+      // GP D.2: lookup C3 key = H( requester || H(length || H(blob)) )
+      const blobHash = hash(p.blob);
+      const blobLen = p.blob.length;
+      const expectedKey = makeStateKey(u32.enc(p.requester), hash(concatAll(u32.enc(blobLen), blobHash)));
+      const expectedKeyHex = toHex(expectedKey);
+      const found = rawC3.find(([k]: [Uint8Array, Uint8Array]) => toHex(k) === expectedKeyHex);
+      if (found) {
+        const [, value] = found; // C3 value corresponding to the preimage key
+        const timeslots: number[] = [];
+        if (value.length >= 1) {
+          const count = value[0];
+          for (let i = 0; i < count && (1 + i * 4 + 4) <= value.length; i++) {
+            timeslots.push(value[1 + i * 4] | (value[2 + i * 4] << 8) | (value[3 + i * 4] << 16) | (value[4 + i * 4] << 24));
+          }
+        }
+        if (!acct.data.lookup_meta) acct.data.lookup_meta = [];
+        acct.data.lookup_meta.push({
+          key: { hash: blobHash, length: blobLen },
+          value: timeslots.map((ts: number) => new Uint8Array(new Uint32Array([ts]).buffer)),
+        });
+      }
+    }
+  }
   // PreimagesState uses AccountsMapEntry[] — structurally compatible at runtime
   const preimagesPreState = {
     accounts: state.accounts as unknown as AccountsMapEntry[],
@@ -193,7 +231,22 @@ export async function applyBlockStf(
   const assurancesResult = await applyAssurancesStf(assurancesPreState, assurancesInput);
   state.avail_assignments = assurancesResult.postState.avail_assignments;
 
-  // 6. Reports — needs Assurances + Disputes output
+  // 4.7: fill in the previous block's state_root BEFORE Reports
+  // This must happen early so Reports can verify context.state_root against previous parent_state_root
+  {
+    const betaHistory = (state.recent_blocks ?? state.beta)?.history;
+    if (betaHistory && betaHistory.length > 0) {
+      betaHistory[betaHistory.length - 1].state_root = header.parent_state_root;
+    }
+  }
+
+  // 6. Reports: needs Assurances + Disputes output
+  // 13.2: piC and piS are per-block, not cumulative across blocks
+  // Reset cores_statistics and services_statistics fresh each block
+  const freshCoresStats: CoresActivityRecord[] = Array.from({ length: CORES_COUNT }, () => ({
+    da_load: 0, popularity: 0, imports: 0, extrinsic_count: 0,
+    extrinsic_size: 0, exports: 0, bundle_size: 0, gas_used: 0n,
+  }));
   const reportsPreState = {
     avail_assignments: state.avail_assignments,
     curr_validators: state.curr_validators ?? state.kappa,
@@ -203,8 +256,8 @@ export async function applyBlockStf(
     recent_blocks: state.recent_blocks ?? state.beta,
     auth_pools: state.auth_pools,
     accounts: state.accounts,
-    cores_statistics: state.cores_statistics ?? [],
-    services_statistics: state.services_statistics ?? [],
+    cores_statistics: freshCoresStats,
+    services_statistics: [] as ServicesStatisticsMapEntry[],
   };
   const reportsInput = {
     guarantees: extrinsic.guarantees,
@@ -213,18 +266,63 @@ export async function applyBlockStf(
   };
   const reportsResult = await applyReportsStf(reportsPreState, reportsInput);
   state.avail_assignments = reportsResult.postState.avail_assignments;
+  state.rho = state.avail_assignments; // keep rho in sync for blockStateToState
   state.accounts = reportsResult.postState.accounts;
   state.cores_statistics = reportsResult.postState.cores_statistics;
   state.services_statistics = reportsResult.postState.services_statistics;
 
-  // Extract reported items for Accumulate
-  // TODO: The Reports STF outputs SegmentItem[], but Accumulate expects Report[].
-  // The actual Report objects come from the guarantees pipeline — this mapping
-  // will be refined when the full block processing is wired up.
+  // 13.8: popularity p = count of assurances for each core
+  for (const a of extrinsic.assurances) {
+    const bitfield = a.bitfield;
+    for (let byteIdx = 0; byteIdx < bitfield.length; byteIdx++) {
+      const byteVal = bitfield[byteIdx];
+      for (let bitPos = 0; bitPos < 8; bitPos++) {
+        if (((byteVal >> bitPos) & 1) === 1) {
+          const coreIdx = byteIdx * 8 + bitPos;
+          if (coreIdx < state.cores_statistics.length) {
+            state.cores_statistics[coreIdx].popularity += 1;
+          }
+        }
+      }
+    }
+  }
+
+
+  // Extract reported segments from Reports STF (for reference only)
   const reportsOk = reportsResult.output && 'ok' in reportsResult.output
     ? reportsResult.output.ok
     : null;
-  const reportedItems = (reportsOk?.reported ?? []) as unknown as Reports;
+
+  // Extract available reports from Assurances STF for Accumulate
+  // 11.16: reports that achieved 2/3 availability are ready for accumulation
+  const assurancesOk = assurancesResult.output && 'ok' in assurancesResult.output
+    ? assurancesResult.output.ok
+    : null;
+  const availableReports: Reports = (assurancesOk?.reported ?? []) as Reports;
+
+  // 14.3: work_packages from Reports STF output (newly accepted guarantees)
+  const reportedSegments = (reportsOk?.reported ?? []) as any[];
+
+  // 13.11: R = newly available reports from Assurances, WG = 4104
+  for (const r of availableReports) {
+    const report = r as any;
+    const coreIdx = report.core_index;
+    if (coreIdx !== undefined && coreIdx < state.cores_statistics.length) {
+      const pkgLength = report.package_spec?.length ?? 0;
+      const segCount = report.package_spec?.exports_count ?? 0;
+      const daLoad = pkgLength + WG * Math.ceil(segCount * 65 / 64);
+      state.cores_statistics[coreIdx].da_load += daLoad;
+      if (process.env.JAM_DEBUG_ACC) {
+        console.log(`[da_load] core=${coreIdx} pkgLen=${pkgLength} segCount=${segCount} daLoad=${daLoad}`);
+      }
+    }
+  }
+  if (process.env.JAM_DEBUG_ACC) {
+    console.log(`[applyBlockStf] availableReports count=${availableReports.length}`);
+    for (const r of availableReports) {
+      console.log(`  report core=${(r as any).core_index} results=${(r as any).results?.length}`);
+    }
+  }
 
   // 7. Accumulate
   // AccumulateState.entropy is Entropy (single Uint8Array), not Uint8Array[]
@@ -241,17 +339,95 @@ export async function applyBlockStf(
   };
   const accumulateInput = {
     slot: header.slot,
-    reports: reportedItems,
+    reports: availableReports,
   };
   const accumulateResult = await applyAccumulateStf(accumulatePreState, accumulateInput);
   state.slot = accumulateResult.postState.slot;
   state.ready_queue = accumulateResult.postState.ready_queue;
   state.accumulated = accumulateResult.postState.accumulated;
   state.privileges = accumulateResult.postState.privileges;
-  state.statistics = accumulateResult.postState.statistics;
   state.accounts = accumulateResult.postState.accounts as unknown as ServiceItem[];
 
+  // 13.12: Merge services_statistics from all sources:
+  //   - Reports: refinement stats (i, x, z, e, r)
+  //   - Preimages: provided stats (p)
+  //   - Accumulate: accumulate stats (a)
+  const accStats = accumulateResult.postState.statistics ?? [];
+  const preimageStats = preimagesResult.postState.statistics ?? [];
+  const mergedMap = new Map<number, ServicesStatisticsMapEntry>();
+  // Start with Reports stats (refinement)
+  for (const s of (state.services_statistics ?? [])) {
+    mergedMap.set(s.id, structuredClone(s));
+  }
+  // Merge Preimages provided stats
+  for (const s of preimageStats) {
+    const existing = mergedMap.get(s.id);
+    if (existing) {
+      existing.record.provided_count += s.record.provided_count;
+      existing.record.provided_size += s.record.provided_size;
+    } else {
+      mergedMap.set(s.id, structuredClone(s));
+    }
+  }
+  // Merge Accumulate stats
+  for (const s of accStats) {
+    const existing = mergedMap.get(s.id);
+    if (existing) {
+      existing.record.accumulate_count += s.record.accumulate_count;
+      existing.record.accumulate_gas_used += s.record.accumulate_gas_used;
+    } else {
+      mergedMap.set(s.id, structuredClone(s));
+    }
+  }
+  state.services_statistics = [...mergedMap.values()].sort((a, b) => a.id - b.id);
+  state.statistics = state.services_statistics;
+
   const accumulateRoot = accumulateResult.output?.ok ?? null;
+
+  // 12.26 - accumulation output log
+  // D.2 
+  const yieldedByService: Map<number, Uint8Array> = accumulateResult.yieldedByService ?? new Map();
+  const sortedTheta: [number, Uint8Array][] = [...yieldedByService.entries()].sort((a, b) => a[0] - b[0]);
+  const thetaItemsCount = sortedTheta.length;
+  const thetaEncoded = new Uint8Array(1 + thetaItemsCount * 36);
+  thetaEncoded[0] = thetaItemsCount;
+  for (let i = 0; i < thetaItemsCount; i++) {
+    const [sid, h] = sortedTheta[i];
+    const off = 1 + i * 36;
+    thetaEncoded[off] = sid & 0xff;
+    thetaEncoded[off + 1] = (sid >> 8) & 0xff;
+    thetaEncoded[off + 2] = (sid >> 16) & 0xff;
+    thetaEncoded[off + 3] = (sid >> 24) & 0xff;
+    thetaEncoded.set(h, off + 4);
+  }
+  state._theta_raw = thetaEncoded;
+
+  if (process.env.JAM_DEBUG_ACC) {
+    console.log(`[applyBlockStf] accumulateRoot=${accumulateRoot ? toHex(accumulateRoot).slice(0, 40) : 'null'}...`);
+  }
+
+  // 7b. Authorizations — GP 8.2-8.3
+  // F(c) = authorizer_hash from the guaranteed report on core c
+  // rotate auth pools each block
+  {
+    const authAuths: { core: number; auth_hash: Uint8Array }[] = [];
+    for (const g of extrinsic.guarantees) {
+      const report = g.report;
+      if (report && report.authorizer_hash) {
+        authAuths.push({ core: report.core_index, auth_hash: report.authorizer_hash });
+      }
+    }
+    const authPreState = {
+      auth_pools: state.auth_pools,
+      auth_queues: state.auth_queues,
+    };
+    const authInput = {
+      slot: header.slot % AUTH_QUEUE_SIZE,
+      auths: authAuths,
+    };
+    const authResult = applyAuthorizationsStf(authPreState, authInput);
+    state.auth_pools = authResult.postState.auth_pools;
+  }
 
   // 8. Statistics
   const statsPreState = {
@@ -270,14 +446,23 @@ export async function applyBlockStf(
   state.vals_last_stats = statsResult.postState.vals_last_stats;
 
   // 9. History — runs last, needs accumulate_root from step 7
+  // Compute block header hash: H(E(H)) — hash of full sealed header encoding
+  // 5.2 - parent hash uses full encoding
+  const fullHeaderBytes = HeaderCodec.enc(header);
+  const headerHash = hash(fullHeaderBytes);
+
   const historyPreState = {
     beta: state.beta ?? state.recent_blocks,
   };
+  const workPkgs = reportedSegments.map((seg: any) => ({
+    hash: seg.work_package_hash,
+    exports_root: seg.segment_tree_root,
+  }));
   const historyInput = {
-    header_hash: header.parent,
+    header_hash: headerHash,
     parent_state_root: header.parent_state_root,
     accumulate_root: accumulateRoot ?? new Uint8Array(32),
-    work_packages: [] as WorkPackage[], // TODO: extract from reports output
+    work_packages: workPkgs,
   };
   const historyResult = applyHistoryStf(historyPreState, historyInput);
   state.beta = historyResult.postState.beta;
@@ -289,7 +474,7 @@ export async function applyBlockStf(
     postState: state,
     outputs: {
       safrole: safroleResult.output,
-      authorizations: authResult.output,
+      authorizations: null,
       preimages: preimagesResult.output,
       disputes: disputesResult.output,
       assurances: assurancesResult.output,

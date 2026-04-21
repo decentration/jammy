@@ -67,7 +67,7 @@ export function finalizeTwoThirds(
     }
   }
 
-  console.log("countAssurersPerCore:", countAssurersPerCore, "threshold:", threshold);
+  console.log("countAssurersPerCore:", countAssurersPerCore, "threshold:", threshold, "coreCount:", coreCount, "assignments:", postState.avail_assignments.map((a: any, i: number) => a ? `c${i}:t=${a.timeout??a.t}` : `c${i}:null`));
 
   // now remove
   for (let c = 0; c < coreCount; c++) {
@@ -77,6 +77,7 @@ export function finalizeTwoThirds(
       const assignment = postState.avail_assignments[c];
       if (assignment) {
         // assignment is known to be non-null inside this block
+        console.log(`[finalize] core ${c}: count=${countAssurersPerCore[c]} > threshold=${threshold}, pushing report, reported.length will be ${reported.length + 1}`);
         reported.push(assignment.report);
         postState.avail_assignments[c] = null;
       }

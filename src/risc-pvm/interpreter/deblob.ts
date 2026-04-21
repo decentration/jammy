@@ -28,9 +28,7 @@ export function deblob(wholeBlob: Uint8Array): DeconstructedBlob {
     return parseRawBlob(wholeBlob);
   } catch (e1) {
     try {
-      if (process.env.JAM_DEBUG_VM === "1") {
-        console.log("deblob: retrying after deblobMetadata");
-      }
+      console.log("deblob: retrying after deblobMetadata");
       const { blob } = deblobMetadata(wholeBlob);
       return parseRawBlob(blob);
     } catch (e2) {
@@ -40,12 +38,10 @@ export function deblob(wholeBlob: Uint8Array): DeconstructedBlob {
 }
 
 function parseRawBlob(blob: Uint8Array): DeconstructedBlob {
-  if (process.env.JAM_DEBUG_VM === "1") {
-    console.log("deblob: wholeBlob", blob);
-  }
-  // const { blob: blob } = deblobMetadata(blob);
+  console.log("deblob: wholeBlob", blob);
+    // const { blob: blob } = deblobMetadata(blob);
 
-  let offset = 0;
+    let offset = 0;
 
   // 1) Jump table length: E(|j|)
   const { value: jCount, bytesRead: jtLenBytes } = decodeProtocolInt(blob.slice(offset));
@@ -65,10 +61,7 @@ function parseRawBlob(blob: Uint8Array): DeconstructedBlob {
     throw new Error('Blob too short for jump index size');
   }
   const jumpEntryLength = blob[offset++]; // we need to move offset after reading it 
-  // Only validate z if there are actually jump entries (|j| > 0)
-  if (jumpTableLength > 0 && (jumpEntryLength < 1 || jumpEntryLength > 4)) {
-    throw new Error(`Invalid jump index size: ${jumpEntryLength}. Must be 1-4 bytes.`);
-  }
+  if (jumpEntryLength < 1 || jumpEntryLength > 4) throw new Error(`Invalid jump index size: ${jumpEntryLength}. Must be 1-4 bytes.`);
 
 
   // 3) Instruction data size: E(|c|)
@@ -112,14 +105,9 @@ function parseRawBlob(blob: Uint8Array): DeconstructedBlob {
   }
 
   const opcodeBitmask = blob.slice(offset, offset + maskLen);
-  const bitmaskStart = offset;
   offset += maskLen;
 
-  if (process.env.DEBUG_BITMASK) {
-    console.log(`[deblob] blob.length=${blob.length} jCount=${jumpTableLength} z=${jumpEntryLength} instrLen=${instructionLength} bitmaskStart=${bitmaskStart} bitmaskByte12856=0x${opcodeBitmask[12856]?.toString(16).padStart(2,'0')} @ fileOff=${bitmaskStart+12856}`);
-  }
-
-  // Ensure no trailing unexpected data
+  // Ensure no trailing unexpected data 
   if (offset !== blob.length) {
     throw new Error(`Unexpected trailing data (offset=${offset}, length=${blob.length})`);
   }
@@ -134,25 +122,25 @@ function parseRawBlob(blob: Uint8Array): DeconstructedBlob {
 }
 
 
-export function deblobMetadata(blob: Uint8Array): {
+export function deblobMetadata ( blob: Uint8Array ): {
   metadata: Uint8Array;
   blob: Uint8Array;
 } {
   // console.log("deblobMetadata: blob", blob);
   if (blob.length < 1) throw new Error("Blob is too short");
-
+  
   const metadataLength = blob[0]; // first byte is the metadata length
   // decode the byte into decimal
   if (metadataLength < 1 || metadataLength > 255) {
-    throw new Error("Invalid metadata length");
+      throw new Error("Invalid metadata length");
   }
   if (blob.length < metadataLength + 1) {
-    throw new Error("Blob is too short for the given metadata length");
+      throw new Error("Blob is too short for the given metadata length");
   }
   // return metadata without prefix byte and blob without metadata
   return {
-    metadata: blob.slice(1, metadataLength + 1),
-    blob: blob.slice(metadataLength + 1),
+      metadata: blob.slice(1, metadataLength + 1),
+      blob: blob.slice(metadataLength + 1),
   };
 }
 
@@ -161,51 +149,51 @@ export function deblobMetadata(blob: Uint8Array): {
 *  Helper that builds a minimal-valid program blob for testing.
 */
 export function buildBlob({
-  meta,
-  // jumpTbl, // raw bytes of jump table
-  z,
-  instr,
-  jumpEntries,
-  bitmaskBits,
-}: {
-  meta: Uint8Array;
-  // jumpTbl: Uint8Array; // deprecated
-  z: 1 | 2 | 3 | 4;
-  instr: Uint8Array;
-  jumpEntries: Uint8Array[];
-  bitmaskBits: Uint8Array;
-}): Uint8Array {
+    meta,
+    // jumpTbl, // raw bytes of jump table
+    z,
+    instr,
+    jumpEntries,
+    bitmaskBits,
+  }: {
+    meta: Uint8Array;
+    // jumpTbl: Uint8Array; // deprecated
+    z: 1 | 2 | 3 | 4;
+    instr: Uint8Array;
+    jumpEntries: Uint8Array[];
+    bitmaskBits: Uint8Array;
+  }): Uint8Array {
 
-  // if (jumpEntries.length !== jumpTbl.length) throw new Error(`jumpEntries.length (${jumpEntries.length}) != |j| (${jumpTbl.length})`);
+    // if (jumpEntries.length !== jumpTbl.length) throw new Error(`jumpEntries.length (${jumpEntries.length}) != |j| (${jumpTbl.length})`);
+  
+    for (const e of jumpEntries) {
+      console.log("e.length and z", e.length, z);
+      if (e.length !== z) throw new Error(`every Ez(j) entry must be ${z}-byte(s)`);
+    }
 
-  for (const e of jumpEntries) {
-    console.log("e.length and z", e.length, z);
-    if (e.length !== z) throw new Error(`every Ez(j) entry must be ${z}-byte(s)`);
-  }
+    if (![1, 2, 3, 4].includes(z)) throw new Error(`Invalid jump index size: ${z}. Must be 1, 2, or 4 bytes.`);
+    const needMask   = Math.ceil(instr.length / 8);
+    console.log("bitmaskBits.length and needMask", bitmaskBits.length, needMask);
+    if (bitmaskBits.length !== needMask) throw new Error(`bit-mask length ${bitmaskBits.length} != ceil(|c|/8) = ${needMask}`);
+  
+    const parts: Uint8Array[] = [];
 
-  if (![1, 2, 3, 4].includes(z)) throw new Error(`Invalid jump index size: ${z}. Must be 1, 2, or 4 bytes.`);
-  const needMask = Math.ceil(instr.length / 8);
-  console.log("bitmaskBits.length and needMask", bitmaskBits.length, needMask);
-  if (bitmaskBits.length !== needMask) throw new Error(`bit-mask length ${bitmaskBits.length} != ceil(|c|/8) = ${needMask}`);
+    parts.push(new Uint8Array([meta.length])); 
+    parts.push(meta);
 
-  const parts: Uint8Array[] = [];
+    // A.2 
+    parts.push(encodeProtocolInt(jumpEntries.length)); // E(|j|)
+    // parts.push(jumpTbl);
+    parts.push(new Uint8Array([z]));               // E1(z)
+    parts.push(encodeProtocolInt(instr.length));   // E(|c|) 
+    for (const je of jumpEntries) parts.push(je); // Ez(j)
+    parts.push(instr);                             // E(c)
 
-  parts.push(new Uint8Array([meta.length]));
-  parts.push(meta);
+    // const needed = Math.ceil(instr.length / 8); // bit-mask k – raw, length must be ceil(|c|/8)
+    // if (bitmaskBits.length !== needed)
+    //   throw new Error(`bitmask length issue: expected ${needed} but got ${bitmaskBits.length}`);
 
-  // A.2 
-  parts.push(encodeProtocolInt(jumpEntries.length)); // E(|j|)
-  // parts.push(jumpTbl);
-  parts.push(new Uint8Array([z]));               // E1(z)
-  parts.push(encodeProtocolInt(instr.length));   // E(|c|) 
-  for (const je of jumpEntries) parts.push(je); // Ez(j)
-  parts.push(instr);                             // E(c)
-
-  // const needed = Math.ceil(instr.length / 8); // bit-mask k – raw, length must be ceil(|c|/8)
-  // if (bitmaskBits.length !== needed)
-  //   throw new Error(`bitmask length issue: expected ${needed} but got ${bitmaskBits.length}`);
-
-  parts.push(bitmaskBits);                     // E(k)
-
-  return concatAll(...parts);
+    parts.push(bitmaskBits);                     // E(k)
+      
+    return concatAll(...parts);
 }

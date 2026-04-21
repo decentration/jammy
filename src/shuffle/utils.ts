@@ -83,22 +83,20 @@ export function rotatePermutation(
   rotationPeriod: number,
   totalCores: number // C
 ): number[] {
-  const epochPhase = slot % epochLength;
-  const chunkCount = Math.floor(epochPhase / rotationPeriod);  // n 
+  // GP 11.20: n = ⌊(t mod E) / R⌋
+  // Use mathematical modulo (always non-negative) for negative slots
+  const epochPhase = ((slot % epochLength) + epochLength) % epochLength;
+  const chunkCount = Math.floor(epochPhase / rotationPeriod);  // n
 
   if (chunkCount === 0) {
-    console.log("rotatePermutation: no rotation needed");
     return basePermutation;
   }
 
-  // the formula R(c, n) says, for each element x in c => (x + n) mod C
-  // so offset = chunkCount, and we do (x + chunkCount) mod totalCores
-  const result = [];
-  for (let i = 0; i < basePermutation.length; i++) {
-    result.push((basePermutation[i] + chunkCount) % totalCores);
-  } // or use map TODO
-
-  console.log("rotatePermutation: result", result);
+  // GP 11.19: R(c, n) ≡ [(x + n) mod C | x ≺ c]
+  // Use mathematical modulo to avoid negative core indices
+  const result = basePermutation.map(x =>
+    ((x + chunkCount) % totalCores + totalCores) % totalCores
+  );
 
   return result;
 }

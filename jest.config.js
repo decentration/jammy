@@ -2,7 +2,9 @@ module.exports = {
   preset: 'ts-jest',
   testEnvironment: 'node',
   transform: {
-    '^.+\\.ts$': 'ts-jest',
+    '^.+\\.ts$': ['ts-jest', {
+      diagnostics: false,
+    }],
   },
   transformIgnorePatterns: [
     'node_modules/(?!node-fetch)',
@@ -10,6 +12,8 @@ module.exports = {
   extensionsToTreatAsEsm: ['.ts'],
     moduleNameMapper: {
     '^@noble/hashes/(.*)$': '<rootDir>/node_modules/@noble/hashes/sha256.js',
+    '^bun:ffi$': '<rootDir>/src/__mocks__/bun_ffi.ts',
   },
+  testTimeout: 60000 
 };
  

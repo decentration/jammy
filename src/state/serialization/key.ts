@@ -8,20 +8,21 @@ import { u32 } from 'scale-ts';
  *   - C3(s, h)  - makeStateKey(serviceIndex: Uint8Array, hashHead: Uint8Array): Uint8Array
 */
 export function makeStateKey(
-    arg1: number | Uint8Array, 
+    arg1: number | Uint8Array,
     arg2?: number | Uint8Array
   ): Uint8Array {
-    const out = new Uint8Array(32);
-  
+    // GP D.1: state keys are 31 bytes (B31)
+    const out = new Uint8Array(31);
+
     if (typeof arg1 === 'number') {
       out[0] = arg1 & 0xff;
-  
+
       if (typeof arg2 === 'number') {
         // C2(i, s): [i, n0, 0, n1, 0, n2, 0, n3, 0, 0...]
         const n = u32.enc(arg2);
         out.set([n[0], 0, n[1], 0, n[2], 0, n[3]], 1);
       }
-  
+
       // Else, it's C1(i), already set correctly above.
       return out;
     }
@@ -45,5 +46,5 @@ export function makeStateKey(
         throw new Error('makeStateKey arg2 must be a Uint8Array for C3(s, h)');
       }
 
-      return out 
+      return out;
   }

@@ -1,12 +1,15 @@
 import { u32 } from 'scale-ts';
-import { BlockItemCodec, concatAll, EntropyBufferCodec, ValidatorsInfoCodec } from '../../codecs';
-import { AuthPoolCodec } from '../../codecs/AuthPools/AuthPoolCodec';
+import { concatAll, EntropyBufferCodec, ValidatorsInfoCodec } from '../../codecs';
+import { RecentBlocksCodec } from '../../stf/history/codecs/RecentBlocksCodec';
+import { AuthPoolsCodec } from '../../codecs/AuthPools/AuthPoolsCodec';
 import { PrivilegesCodec } from '../../stf/accumulate/codecs/PrivilegesCodec';
 import { ReadyQueueCodec } from '../../stf/accumulate/codecs/ReadyQueueCodec';
 import { AuthQueueCodec } from '../../stf/authorizations/codecs/AuthQueues/AuthQueueCodec';
 import { RecordsCodec } from '../../stf/disputes/codecs/RecordsCodec';
 import { TimeSlotCodec } from '../../stf/safrole/types';
 import { StatisticsCodec } from '../../stf/statistics/codecs/StatisticsCodec';
+import { CoresStatisticsCodec } from '../../codecs/CoresStatisticsCodec';
+import { ServicesStatisticsCodec } from '../../codecs/ServicesStatisticsCodec';
 import { State } from '../types';
 import { GammaCodec } from './codecs/GammaCodec';
 import { PendingReportsCodec } from './codecs/PendingReportsCodec';
@@ -52,9 +55,9 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
     out.push([makeStateKey(chapter, svc), bytes]);
   };
 
-  push(ChapterID.AuthorizationsPool,        AuthPoolCodec.enc(state.authorization));   // alpha α  Authorisations pool
+  push(ChapterID.AuthorizationsPool,        AuthPoolsCodec.enc(state.authorization as any));   // alpha α  Authorisations pool
   push(ChapterID.AuthorizationQueue,        AuthQueueCodec.enc(state.coreQueue));      // phi φ  Authorisation queue
-  push(ChapterID.RecentBlocks,              BlockItemCodec.enc(state.recentBlocks));   // beta β  Recent blocks
+  push(ChapterID.RecentBlocks,              RecentBlocksCodec.enc(state.recentBlocks as any));   // beta β  Recent blocks
   push(ChapterID.Gamma,                     GammaCodec.enc(state.gamma)); // gamma γ Gamma Codec
   push(ChapterID.Judgments,                 RecordsCodec.enc(state.judgements));   // psi ψ  Judgements
   push(ChapterID.Entropy,                   EntropyBufferCodec.enc(state.entropyPool));   // eta η  Entropy
@@ -64,53 +67,86 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
   push(ChapterID.PendingReports,            PendingReportsCodec.enc(state.pendingReports));  // rho ρ  Pending reports
   push(ChapterID.Timeslot,                  TimeSlotCodec.enc(state.timeslotIndex));   // tau τ  Timeslot
   push(ChapterID.PrivilegedServices,        PrivilegesCodec.enc(state.privilegedServices));   // chi χ  Privileged services
-  push(ChapterID.ValidatorStats,            StatisticsCodec.enc(state.validatorStatistics));   // pi π  Validator statistics
+  // D.2
+  // StatisticsCodec encodes vals_curr + vals_last; append cores + services
+  const statsFlat = StatisticsCodec.enc({
+    vals_curr_stats: state.validatorStatistics.vals_curr,
+    vals_last_stats: state.validatorStatistics.vals_last,
+  });
+  const coresData = state.validatorStatistics.cores;
+  console.log(`[serializeState pi] cores[0]:`, JSON.stringify(coresData[0], (k,v) => typeof v === 'bigint' ? v.toString() : v));
+  console.log(`[serializeState pi] cores[1]:`, JSON.stringify(coresData[1], (k,v) => typeof v === 'bigint' ? v.toString() : v));
+  const statsCore = CoresStatisticsCodec.enc(coresData);
+  console.log(`[serializeState pi] statsCore (${statsCore.length}B):`, Buffer.from(statsCore).toString('hex'));
+  const svcsData = state.validatorStatistics.services;
+  console.log(`[serializeState pi] services:`, JSON.stringify(svcsData, (k,v) => typeof v === 'bigint' ? v.toString() : v));
+  const statsSvc = ServicesStatisticsCodec.enc(svcsData);
+  console.log(`[serializeState pi] statsSvc (${statsSvc.length}B):`, Buffer.from(statsSvc).toString('hex'));
+  push(ChapterID.ValidatorStats, concatAll(statsFlat, statsCore, statsSvc));   // pi Statistics
   push(ChapterID.ReadyQueue,                ReadyQueueCodec.enc(state.workReports));   // theta ϑ  Ready queue
   push(ChapterID.AccumulationHistory,       AccumulatedQueueCodec.enc(state.workPackages));   // chi ξ  Accumulation history
-  
+
+  // θ — service code mapping: raw passthrough until proper codec is implemented
+  const thetaRaw = state._theta_raw;
+  if (thetaRaw instanceof Uint8Array) {
+    push(ChapterID.ServiceCodeMapping, thetaRaw);
+  }
+
   // 255
   for (const [svcIdStr, account] of Object.entries(state.services)) {
     const svc = Number(svcIdStr);
 
-    // δ outer mini-record  (row: C(255,s)) */
+    // δ outer mini-record  (row: C(255,s))
+    const headerBytes = ServiceAccountHeaderCodec.enc(account.header);
+    if (account.header.accumulation_slot !== 0 || account.header.creation_slot !== 0) {
+      const tail = Array.from(headerBytes.slice(73, 89));
+      console.log(`[serializeState δ] svc=${svc} creation=${account.header.creation_slot} accum=${account.header.accumulation_slot} tail=${tail.map(b => b.toString(16).padStart(2,'0')).join(' ')}`);
+    }
     push(
       ChapterID.ServiceAccountsOuter,
-      ServiceAccountHeaderCodec.enc(account.header),
+      headerBytes,
       svc,
     );
 
-    const svcBytes = u32.enc(svc);  // E4(s) for C3 keys
+    // If we have raw C3 trie entries (from deserialization), emit them directly.
+    // The keys already contain H(h) and don't need re-hashing.
+    if (account._rawC3 && account._rawC3.length > 0) {
+      for (const [key, value] of account._rawC3) {
+        out.push([key, value]);
+      }
+    } else {
+      // Reconstruct C3 keys from structured inner data (GP D.1)
+      const svcBytes = u32.enc(svc);
 
-    // C3(s, h): key uses a = H(h), where h is the concatenation below (GP D.1)
+      // delta - storage inner mini records d_s
+      // D.2: C(s, E₄(2³²-1) ⌢ k) — use FULL key k
+      for (const [key, value] of account.data.storage) {
+        const h = concatAll(
+          u32.enc(0xFFFF_FFFF),
+          key
+        );
+        out.push([makeStateKey(svcBytes, hash(h)), value]);
+      }
 
-    // delta - storage inner mini records d_s
-    // h = E4(2^32-1) ⌢ storageKey[0..29]
-    for (const [key, value] of account.data.storage) {
-      const h = concatAll(
-        u32.enc(0xFFFF_FFFF),
-        key.slice(0, 30)
-      );
-      out.push([makeStateKey(svcBytes, hash(h)), value]);
-    }
+      // delta – preimages
+      // h = E4(2^32-2) ⌢ preimageHash[1..29]
+      for (const [pHash, blob] of account.data.preimages) {
+        const h = concatAll(
+          u32.enc(0xFFFF_FFFE),
+          pHash.slice(1, 30)
+        );
+        out.push([makeStateKey(svcBytes, hash(h)), blob]);
+      }
 
-    // delta – preimages
-    // h = E4(2^32-2) ⌢ preimageHash[1..29]
-    for (const [pHash, blob] of account.data.preimages) {
-      const h = concatAll(
-        u32.enc(0xFFFF_FFFE),
-        pHash.slice(1, 30)
-      );
-      out.push([makeStateKey(svcBytes, hash(h)), blob]);
-    }
-
-    // delta – lookup
-    // h = E4(idx) ⌢ root[2..30]
-    for (const [idx, root] of account.data.lookup) {
-      const h = concatAll(
-        u32.enc(idx),
-        root.slice(2, 31)
-      );
-      out.push([makeStateKey(svcBytes, hash(h)), root]);
+      // delta – lookup
+      // h = E4(idx) ⌢ root[2..30]
+      for (const [idx, root] of account.data.lookup) {
+        const h = concatAll(
+          u32.enc(idx),
+          root.slice(2, 31)
+        );
+        out.push([makeStateKey(svcBytes, hash(h)), root]);
+      }
     }
   }
 

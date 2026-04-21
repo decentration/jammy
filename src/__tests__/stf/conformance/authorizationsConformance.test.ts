@@ -6,18 +6,14 @@ import { CHAIN_TYPE, JAM_TEST_VECTORS } from "../../../consts";
 
 describe("Authorizations STF conformance", () => {
 
-  // conformance test files
-  const testFiles = [
-    "progress_authorizations-1.json",
-    "progress_authorizations-2.json",
-    "progress_authorizations-3.json",
-  ];
+  const vectorDir = path.join(JAM_TEST_VECTORS, "stf", "authorizations", CHAIN_TYPE);
+  const testFiles = fs.readdirSync(vectorDir).filter(f => f.endsWith(".json")).sort();
 
   testFiles.forEach((fileName) => {
     it(`should pass ${fileName}`, () => {
       // 1) Read JSON test vector
 
-      const filePath = path.join(`${JAM_TEST_VECTORS}/stf//authorizations`, `${CHAIN_TYPE}`,  fileName);
+      const filePath = path.join(vectorDir, fileName);
       const rawJson = fs.readFileSync(filePath, "utf8");
 
       // 2) Parse top-level shape: { input, pre_state, output, post_state }
