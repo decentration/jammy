@@ -74,14 +74,9 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
     vals_last_stats: state.validatorStatistics.vals_last,
   });
   const coresData = state.validatorStatistics.cores;
-  console.log(`[serializeState pi] cores[0]:`, JSON.stringify(coresData[0], (k,v) => typeof v === 'bigint' ? v.toString() : v));
-  console.log(`[serializeState pi] cores[1]:`, JSON.stringify(coresData[1], (k,v) => typeof v === 'bigint' ? v.toString() : v));
   const statsCore = CoresStatisticsCodec.enc(coresData);
-  console.log(`[serializeState pi] statsCore (${statsCore.length}B):`, Buffer.from(statsCore).toString('hex'));
   const svcsData = state.validatorStatistics.services;
-  console.log(`[serializeState pi] services:`, JSON.stringify(svcsData, (k,v) => typeof v === 'bigint' ? v.toString() : v));
   const statsSvc = ServicesStatisticsCodec.enc(svcsData);
-  console.log(`[serializeState pi] statsSvc (${statsSvc.length}B):`, Buffer.from(statsSvc).toString('hex'));
   push(ChapterID.ValidatorStats, concatAll(statsFlat, statsCore, statsSvc));   // pi Statistics
   push(ChapterID.ReadyQueue,                ReadyQueueCodec.enc(state.workReports));   // theta ϑ  Ready queue
   push(ChapterID.AccumulationHistory,       AccumulatedQueueCodec.enc(state.workPackages));   // chi ξ  Accumulation history
@@ -96,12 +91,8 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
   for (const [svcIdStr, account] of Object.entries(state.services)) {
     const svc = Number(svcIdStr);
 
-    // δ outer mini-record  (row: C(255,s))
+    // δ outer mini-record (row: C(255,s))
     const headerBytes = ServiceAccountHeaderCodec.enc(account.header);
-    if (account.header.accumulation_slot !== 0 || account.header.creation_slot !== 0) {
-      const tail = Array.from(headerBytes.slice(73, 89));
-      console.log(`[serializeState δ] svc=${svc} creation=${account.header.creation_slot} accum=${account.header.accumulation_slot} tail=${tail.map(b => b.toString(16).padStart(2,'0')).join(' ')}`);
-    }
     push(
       ChapterID.ServiceAccountsOuter,
       headerBytes,

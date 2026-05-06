@@ -133,7 +133,7 @@ export const asBytes = (x: any): Uint8Array =>
 
 
 export function applyDeferredTransfers(state: AccumulateState, accumulatedOutputs: any[]) {
-  // 12.26-12.30: apply deferred transfers
+  // GP 12.26-12.30: apply deferred transfers
   // For each transfer, credit amount to destination service's balance.
   // Source balance was already deducted during PVM execution (stagedAccount).
   for (const ep of accumulatedOutputs) {
@@ -142,7 +142,7 @@ export function applyDeferredTransfers(state: AccumulateState, accumulatedOutput
       const dest = state.accounts.find(a => a.id === t.dest);
       if (dest) {
         const prevBal = dest.data.service.balance;
-        dest.data.service.balance = (BigInt(prevBal) + BigInt(t.amount)) & 0xFFFFFFFFFFFFFFFFn;
+        dest.data.service.balance = (BigInt(dest.data.service.balance) + BigInt(t.amount)) & 0xFFFFFFFFFFFFFFFFn;
         console.log(`[deferredTransfer] from=${t.src} to=${t.dest} amount=${t.amount} destBal: ${prevBal} → ${dest.data.service.balance}`);
       }
     }
@@ -246,27 +246,22 @@ export function updateReadyQueue(
     const hash = toHex(r.report.package_spec.hash);
     return !freshReports.some(w => toHex(w.report.package_spec.hash) === hash);
   });
-  console.log("checkedReports", checkedReports.map(r => toHex(r.report.package_spec.hash)));
 
   // 4) merge: keep what survived the scrub + add the fresh ones
   const current = state.ready_queue[newIdx];
-  console.log("current", current.map(r => toHex(r.report.package_spec.hash)));
 
   const merged = [...current, ...freshReports]
 
-  console.log("merged", merged.map(r => toHex(r.report.package_spec.hash)));
   // put the result into the bucket
   state.ready_queue[newIdx] = merged;
 
 
-  console.log("state.ready_queue", state.ready_queue.map(b => b.map(r => toHex(r.report.package_spec.hash))));
 }
 
 function wipeSkippedBuckets(state: AccumulateState, preSlot: number, newSlot: number) {
   // 3) blank out any buckets that were skipped between slots 
   const newIdx = newSlot % EPOCH_LENGTH;
   const oldIdx = preSlot % EPOCH_LENGTH;
-  console.log("newIdx", newIdx, "oldIdx", oldIdx);
   const delta = (newIdx - oldIdx + EPOCH_LENGTH) % EPOCH_LENGTH;
 
   // we wipe out the buckets that were skipped

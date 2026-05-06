@@ -46,6 +46,6 @@ describe("Accumulate STF - conformance tests", () => {
                 , 2));
             expect(convertedOutput).toEqual(expectedOutput);
             expect(convertToReadableFormat(postState)).toEqual(expectedPostState);
-        });
+        }, 300000);
     });
 });

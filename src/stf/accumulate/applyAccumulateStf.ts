@@ -1,6 +1,6 @@
 
 import { compareBytes, toHex } from "../../utils";
-import { AccumulateState, AccumulateInput, AccumulateOutput, Reports, AccumulatedQueueItem, AccumulatedQueue, SingleReportItem, ReadyRecord, ReadyQueueItem, ReadyQueue, WorkPackageHash, ServicesStatistics, AccumulateEphemeral, } from "./types"; 
+import { AccumulateState, AccumulateInput, AccumulateOutput, Reports, AccumulatedQueueItem, AccumulatedQueue, SingleReportItem, ReadyRecord, ReadyQueueItem, ReadyQueue, WorkPackageHash, ServicesStatistics, AccumulateEphemeral, } from "./types";
 import { EPOCH_LENGTH } from "../../consts";
 import { computeBlockGasLimit, applyDeferredTransfers, integratePreimages, gasBookeeping, editQueue, rotateAccumulated, updateReadyQueue } from "./helpers";
 import { accumulateAcceptedReports } from "./accumulateAcceptedReports";
@@ -11,6 +11,7 @@ import { coerceU64 } from "../../codecs";
 import { applyIntermediateChanges } from "./applyIntermediateChanges";
 import { computeAccumulateOk } from "./utils/computeAccumulateOk";
 
+
 const DEBUG_ACC = process.env.JAM_DEBUG_ACC === "1";
 
 /** applyAccumulateStf:
@@ -20,25 +21,24 @@ const DEBUG_ACC = process.env.JAM_DEBUG_ACC === "1";
  *  - 2) Gather "accumulatable items" (the final set W*) from input.reports & preState.ready_queue 
  *       (12.4)- 12.12)
  *  - 3) Computesblock gas-limit g (12.20)
- *  - 4) TODO: Perform accumulation for each service using pvm-ffi. 
+ *  - 4) Perform accumulation for each service using pvm-ffi. 
  *       Accumulates all relevant services by running their pvm logic
  *      (12.16 - 12.17). Single-service logic (12.19), concurrently.
- *  - 5) TODO: Apply intermediate changes
- *  - 6) TODO: Handle deferred async transfers (12.26 - 12.30)
- *  - 7) TODO: Integrate new preimages (12.34 - 12.39)
- *  - 8) TODO: Build final output (12.15) and (12.21)
+ *  - 6) Apply intermediate changes
+ *  - 7) TODO: Handle deferred async transfers (12.26 - 12.30)
+ *  - 8) TODO: Integrate new preimages (12.34 - 12.39)
  *  - 9) Update state, done!
  * @param preState 
  * @param input 
  * @returns 
  */
-export async function applyAccumulateStf (
+export async function applyAccumulateStf(
   preState: AccumulateState,
   input: AccumulateInput,
-): Promise<{ output: AccumulateOutput; postState: AccumulateState; yieldedByService: Map<number, Uint8Array> }> {
-  
+): Promise<{ output: AccumulateOutput; postState: AccumulateState }> {
+
   // 1) clone preState, deconstruct input, and rotate accumulated
-  const { slot , reports } = input;
+  const { slot, reports } = input;
   const postState: AccumulateState = structuredClone(preState);
 
   rotateAccumulated(postState, preState.slot, slot); // 12.32
@@ -46,19 +46,20 @@ export async function applyAccumulateStf (
   // 2)
   // When we find an accumulable we add such items to the accumulatableReports list. 
   // split incoming reports into: immediately accumulatable (W!) and postponed (WQ => ready_queue)
-  const { accumulatable_items : accumulatableReports, ready_queue_posterior_flattened : waiting 
+  const { accumulatable_items: accumulatableReports, ready_queue_posterior_flattened: waiting
   } = gatherAccumulatableReports(slot, reports, postState);
 
   if (DEBUG_ACC) {
+    console.log("[acc] accumulatable:", accumulatableReports.length, "waiting:", waiting.length);
   }
 
   // 3) update ready_queue: put the non-ready input reports into ready queue
-  updateReadyQueue(postState, slot, preState.slot, waiting );
+  updateReadyQueue(postState, slot, preState.slot, waiting);
 
   // 4) calculate block gas-limit (12.20)
   let blockGasLimit: Gas = computeBlockGasLimit(postState);
 
-  const accumulatedHashes = new Set<string>();  
+  const accumulatedHashes = new Set<string>();
   const nowAccumulatable: ReadyRecord[] = accumulatableReports;
   const possiblyAccumulatable: ReadyRecord[] = [];
 
@@ -68,7 +69,7 @@ export async function applyAccumulateStf (
   let allOutputs: AccumulateEphemeral[] = [];
 
   const perService = new Map<number, { count: number; gas: Gas }>();
-  
+
   const processed: ReadyRecord[] = [];
 
   // 5) loop over the accumulatable reports
@@ -79,8 +80,9 @@ export async function applyAccumulateStf (
     processed.push(...acceptedReports);
 
     if (DEBUG_ACC) {
-                  "leftover:", leftoverReports.length, 
-                  "blockGas:", String(blockGasLimit));
+      console.log("[acc] accepted:", acceptedReports.length,
+        "leftover:", leftoverReports.length,
+        "blockGas:", String(blockGasLimit));
     }
 
     // nothing fits => break
@@ -94,20 +96,43 @@ export async function applyAccumulateStf (
       postState,
       acceptedReports,
       blockGasLimit,
-      slot
+      slot,
+      postState.entropy
     );
 
     // Per-service stats from actual gas
+    // GP A.44
+    // Plus protocol overhead from 12.24
     for (const br of batchResults) {
       const sid = br.serviceId;
       const cur = perService.get(sid) ?? { count: 0, gas: 0n };
-      cur.count += 1;
-      cur.gas   += (br.actualGasUsed ?? 0n);
+      const itemCount = br.itemCount ?? 1;
+      cur.count += itemCount;
+
+      // Raw PVM gas: u = initial_gas - remaining_gas
+      const rawGas = br.actualGasUsed ?? 0n;
+
+      // B.9: if code was unavailable (c is null), total gas = 0
+      if (br.codeUnavailable) {
+        cur.gas += 0n;  // B.9: u = 0 when c = ∅
+        perService.set(sid, cur);
+        continue;
+      }
+
+
+      const totalGas = rawGas;
+
+      if (process.env.JAM_DEBUG_ACC === '1') {
+        const writeSizes = br.storageWrites?.map(sw => `${Buffer.from(sw.key).toString('hex')}:${sw.value.length}`) ?? [];
+        console.log(`[acc:gas] svc=${sid} items=${itemCount} rawPvmGas=${rawGas} totalGas=${totalGas} cumGas=${cur.gas + totalGas} writes=[${writeSizes.join(',')}]`);
+      }
+
+      cur.gas += totalGas;
       perService.set(sid, cur);
     }
 
     allOutputs.push(...batchResults);
-    
+
     // const g = (x: any) => (x !== undefined && x !== null) ? (coerceU64(x) ?? 0n) : 0n;
 
     // for (const rec of processed) {
@@ -119,7 +144,7 @@ export async function applyAccumulateStf (
     //     perService.set(sid, cur);
     //   }
     // }
-    
+
 
 
     // if (DEBUG_ACC) {
@@ -170,9 +195,9 @@ export async function applyAccumulateStf (
 
   // updated slot
   postState.slot = slot;
-  
 
-  // 6) TODO: apply intermediate changes 
+
+  // 6) apply intermediate changes 
   applyIntermediateChanges(postState, allOutputs, slot);
 
   if (process.env.JAM_DEBUG_ACC === "1") {
@@ -186,10 +211,10 @@ export async function applyAccumulateStf (
       }
     }
   }
-  
+
 
   // 7) TODO: handle deferred transfers 
-  applyDeferredTransfers(postState, allOutputs );
+  applyDeferredTransfers(postState, allOutputs);
 
   // 8) TODO: integrate new preimages
   integratePreimages(postState);
@@ -197,22 +222,22 @@ export async function applyAccumulateStf (
   // Services
 
   postState.statistics = Array.from(perService.entries())
-  .map<ServicesStatisticsMapEntry>(([id, { count, gas }]) => ({
-    id,
-    record: {
-      provided_count: 0,
-      provided_size: 0,
-      refinement_count: 0,
-      refinement_gas_used: 0n,
-      imports: 0,
-      extrinsic_count: 0,
-      extrinsic_size: 0,
-      exports: 0,
-      accumulate_count: count,
-      accumulate_gas_used: gas,
-    },
-  }))
-  .sort((a, b) => a.id - b.id);
+    .map<ServicesStatisticsMapEntry>(([id, { count, gas }]) => ({
+      id,
+      record: {
+        provided_count: 0,
+        provided_size: 0,
+        refinement_count: 0,
+        refinement_gas_used: 0n,
+        imports: 0,
+        extrinsic_count: 0,
+        extrinsic_size: 0,
+        exports: 0,
+        accumulate_count: count,
+        accumulate_gas_used: gas,
+      },
+    }))
+    .sort((a, b) => a.id - b.id);
 
   for (const [sid, { count }] of perService.entries()) {
     if (count > 0) {
@@ -220,7 +245,7 @@ export async function applyAccumulateStf (
       if (acc) acc.data.service.last_accumulation_slot = slot;
     }
   }
-  
+
 
   // 9) Update state
   // Collect yielded roots from all PVM outputs and compute binary merkle root
@@ -232,6 +257,6 @@ export async function applyAccumulateStf (
   }
   const okHash = computeAccumulateOk(yieldedByService);
   const finalOutput: AccumulateOutput = { ok: okHash };
-  return { output: finalOutput, postState, yieldedByService };
+  return { output: finalOutput, postState };
 }
 

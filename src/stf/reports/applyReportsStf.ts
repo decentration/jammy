@@ -80,14 +80,12 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
       entropy[2], preState.prev_validators.length, CORES_COUNT
     );    
     
-    console.log("same epoch baseCurr", convertToReadableFormat(baseCurr));
   } else {
       // different epoch => (11.22) => (η′3, λ′)
       // lambda is old validator set and η′3 is entropy[3] seed
       basePrev = getPermutationSeed(entropy[3],preState.prev_validators.length, CORES_COUNT);  
   }
  
-  console.log("basePrev", convertToReadableFormat(basePrev));
 
   const history = postState.recent_blocks.history;
   baseCurr = getPermutationSeed(
@@ -96,7 +94,6 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
     CORES_COUNT
   );
 
-  console.log("baseCurr", convertToReadableFormat(baseCurr));
 
 
   // 3) Now we do the “slot-based” rotation for the current epoch set:
@@ -143,14 +140,12 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
     }
   }
 
-  // 0)
+  // 0) 
   for (const guarantee of input.guarantees) {
     const { report, slot, signatures } = guarantee;
-    const core = report.core_index;
-    console.log(`[reports] processing guarantee: core=${core} slot=${slot} sigs=${signatures.length}`);
+    const core = report.core_index; 
 
     if (guarantee.signatures.length < 2) {
-      console.log(`[reports] REJECT: INSUFFICIENT_GUARANTEES (${guarantee.signatures.length} < 2)`);
       return {
         output: { err: ErrorCode.INSUFFICIENT_GUARANTEES },
         postState: preState,
@@ -161,8 +156,7 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
     for (const prereqHashRaw of guarantee.report.context.prerequisites) {
       const prereqHash = toHex(prereqHashRaw);
       if (!inRecentBlocksOrNew(prereqHash, postState.recent_blocks.history, newPackages)) {
-        console.log(`[reports] REJECT: DEPENDENCY_MISSING prereq=${prereqHash.slice(0,20)}`);
-  console.log("[reports] REJECT: DEPENDENCY_MISSING");       return { output: { err: ErrorCode.DEPENDENCY_MISSING }, postState: preState };
+        return { output: { err: ErrorCode.DEPENDENCY_MISSING }, postState: preState };
       }
     }
 
@@ -171,21 +165,20 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
       const segWph = toHex(seg.work_package_hash);
 
       if (!inRecentBlocksOrNew(segWph, history, newPackages)) {
-  console.log("[reports] REJECT: SEGMENT_ROOT_LOOKUP_INVALID");       return { output: { err: ErrorCode.SEGMENT_ROOT_LOOKUP_INVALID }, postState: preState };
+        return { output: { err: ErrorCode.SEGMENT_ROOT_LOOKUP_INVALID }, postState: preState };
       }
       // also compare the exportsRoot
       const known = findExportsRoot(segWph, history, newPackages);
       if (!known || !arrayEqual(known, toBytes(seg.segment_tree_root))) {
-  console.log("[reports] REJECT: SEGMENT_ROOT_LOOKUP_INVALID");       return { output: { err: ErrorCode.SEGMENT_ROOT_LOOKUP_INVALID }, postState: preState };
+        return { output: { err: ErrorCode.SEGMENT_ROOT_LOOKUP_INVALID }, postState: preState };
       }
     }
 
     // 1)  check if report slot is within one rotation of the input slot => REPORT_EPOCH_BEFORE_LAST
     if (!isWithinOneRotation(slot, input.slot, ROTATION_PERIOD)) {
-      console.log(`[reports] REJECT: REPORT_EPOCH_BEFORE_LAST slot=${slot} blockSlot=${input.slot}`);
-      return {
-        output: { err: ErrorCode.REPORT_EPOCH_BEFORE_LAST },
-        postState: preState
+      return { 
+        output: { err: ErrorCode.REPORT_EPOCH_BEFORE_LAST }, 
+        postState: preState 
       };
     }
 
@@ -198,12 +191,12 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
 
     //i) check if package already in extrinsic => DUPLICATE_PACKAGE
     if (seenPkgHashes.has(pkgHashStr)) {
-console.log("[reports] REJECT: DUPLICATE_PACKAGE");       return { output: { err: ErrorCode.DUPLICATE_PACKAGE }, postState: preState };
+      return { output: { err: ErrorCode.DUPLICATE_PACKAGE }, postState: preState };
     }
 
     // ii) check if it’s in recent blocks => DUPLICATE_PACKAGE
     if (alreadyInRecentBlocks(pkgHashBytes, history)) {
-console.log("[reports] REJECT: DUPLICATE_PACKAGE");       return { output: { err: ErrorCode.DUPLICATE_PACKAGE }, postState: preState };
+      return { output: { err: ErrorCode.DUPLICATE_PACKAGE }, postState: preState };
     }
 
     // If not, record it
@@ -211,13 +204,13 @@ console.log("[reports] REJECT: DUPLICATE_PACKAGE");       return { output: { err
 
     // 3) Check core is in range => (11.23)
     if (core < 0 || core >= CORES_COUNT) {
-console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: ErrorCode.BAD_CORE_INDEX }, postState: preState };
+      return { output: { err: ErrorCode.BAD_CORE_INDEX }, postState: preState };
     }
 
     const existing = postState.avail_assignments[core];
     if (existing) {
       if (slot < existing.timeout + TIMEOUT) {
-       console.log("[reports] REJECT: CORE_ENGAGED");       return { output: { err: ErrorCode.CORE_ENGAGED }, postState: preState };
+        return { output: { err: ErrorCode.CORE_ENGAGED }, postState: preState };
       }
     }
 
@@ -228,7 +221,7 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
     const anchorIdx = pool.findIndex(b => arrayEqual(b.header_hash, anchor));
 
     if (anchorIdx < 0 || anchorIdx > MAX_BLOCKS_HISTORY ) {
-      console.log("[reports] REJECT: ANCHOR_NOT_RECENT");       return { output: { err: ErrorCode.ANCHOR_NOT_RECENT }, postState: preState };
+      return { output: { err: ErrorCode.ANCHOR_NOT_RECENT }, postState: preState };
     } 
 
     // 4b) lookup-anchor recency and existence (eq. 11.34 & 11.35)
@@ -236,18 +229,18 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
     const lookupSlot = report.context.lookup_anchor_slot;
 
     if (!lookupHash || lookupSlot === undefined || lookupSlot === null) {
-      console.log("[reports] REJECT: LOOKUP_ANCHOR_NOT_RECENT");       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
+      return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 
     // recency: xt >= HT − L  =>  input.slot - lookupSlot <= L
     if (input.slot - lookupSlot > LOOKUP_ANCHOR_MAX_AGE) {
-      console.log("[reports] REJECT: LOOKUP_ANCHOR_NOT_RECENT");       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
+      return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 
     const hasLuHeader =history.some(b => arrayEqual(b.header_hash, lookupHash));
 
     if (!hasLuHeader) {
-      console.log("[reports] REJECT: LOOKUP_ANCHOR_NOT_RECENT");       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
+      return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 
     // 5)  check if reports are in ascending order and unique => (11.24) and (11.23)
@@ -264,14 +257,15 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
     const authPool = postState.auth_pools[core]; 
     const idx = authPool.findIndex(h => arrayEqual(h, authHash));
     if (idx < 0) {
-      console.log("[reports] REJECT: CORE_UNAUTHORIZED");       return { output: { err: ErrorCode.CORE_UNAUTHORIZED }, postState: preState };
+      return { output: { err: ErrorCode.CORE_UNAUTHORIZED }, postState: preState };
     }
-    // GP 8.2: auth hash removal happens in Authorizations step (after accumulate), not here
+    // // remove it so can’t be reused
+    // authPool.splice(idx, 1);
 
     // 7) check if report slot is in the future => 
     // FUTURE_REPORT_SLOT
     if (slot > input.slot) {
-      console.log("[reports] REJECT: FUTURE_REPORT_SLOT");       return { output: { err: ErrorCode.FUTURE_REPORT_SLOT }, postState: preState };
+      return { output: { err: ErrorCode.FUTURE_REPORT_SLOT }, postState: preState };
     }
 
 
@@ -279,17 +273,12 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
     const prereqs = report.context.prerequisites; 
     const segLookup = report.segment_root_lookup; 
     if (prereqs.length + segLookup.length > 8) {
-      console.log("[reports] REJECT: TOO_MANY_DEPENDENCIES");       return { output: { err: ErrorCode.TOO_MANY_DEPENDENCIES }, postState: preState };
-    }
-
-    // 8b) GP 11.7: work report must have at least one result
-    if (report.results.length === 0) {
-      console.log("[reports] REJECT: MISSING_WORK_RESULTS");       return { output: { err: ErrorCode.MISSING_WORK_RESULTS }, postState: preState };
+      return { output: { err: ErrorCode.TOO_MANY_DEPENDENCIES }, postState: preState };
     }
 
     let totalGas = 0;  // Gas usage => 11.30
     let totalOutputSize = 0; // for 11.8 => for checking "WORK_REPORT_TOO_BIG"
-
+    
       // 9) check items in report results => (11.8), (11.30), (11.42)
     for (const item of report.results) {
       
@@ -312,33 +301,32 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
       }
 
       if (totalOutputSize + authOutSize > MAX_WORK_SIZE) {
-        console.log("[reports] REJECT: WORK_REPORT_TOO_BIG");       return { output: { err: ErrorCode.WORK_REPORT_TOO_BIG }, postState: preState };
+        return { output: { err: ErrorCode.WORK_REPORT_TOO_BIG }, postState: preState };
       }
 
       // ii) check service ID is correct => BAD_SERVICE_ID
       const svcId = postState.accounts.find(s => s.id === item.service_id);
       if (!svcId) {
-        console.log("[reports] REJECT: BAD_SERVICE_ID");       return { output: { err: ErrorCode.BAD_SERVICE_ID }, postState: preState };
+        return { output: { err: ErrorCode.BAD_SERVICE_ID }, postState: preState };
       }
 
       const service = svcId.data.service;
       // iii) (11.30) => check item.gas >= svcId.data.service.min_item_gas
       if (item.accumulate_gas < service.min_item_gas) {
-        console.log("[reports] REJECT: SERVICE_ITEM_GAS_TOO_LOW");       return { output: { err: ErrorCode.SERVICE_ITEM_GAS_TOO_LOW }, postState: preState };
+        return { output: { err: ErrorCode.SERVICE_ITEM_GAS_TOO_LOW }, postState: preState };
       }
       totalGas += Number(item.accumulate_gas); // TODO, fix this for full bigint range. If we make total gas 0n then it fails on conformance vectors. 
 
       // iv) 11.30 => if totalGas > GA => WORK_REPORT_GAS_TOO_HIGH
       if (totalGas > TOTAL_ACCUMULATE_GAS) {
-        console.log("work report gas too high", toHex(guarantee.report.package_spec.hash));
-        console.log("[reports] REJECT: WORK_REPORT_GAS_TOO_HIGH");       return { output: { err: ErrorCode.WORK_REPORT_GAS_TOO_HIGH }, postState: preState };
+        return { output: { err: ErrorCode.WORK_REPORT_GAS_TOO_HIGH }, postState: preState };
       }
 
       // console.log("item.code_hash line 254", item.code_hash, service.code_hash);
       // v)check code hash is correct (11.42) 
       // BAD_CODE_HASH
       if (!arrayEqual(item.code_hash, service.code_hash)) {
-        console.log("[reports] REJECT: BAD_CODE_HASH");       return { output: { err: ErrorCode.BAD_CODE_HASH }, postState: preState };
+        return { output: { err: ErrorCode.BAD_CODE_HASH }, postState: preState };
       }
 
       // console.log("item.code_hash line 261", item.code_hash, service.code_hash);
@@ -346,7 +334,7 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
       const foundBlock = history[anchorIdx];      
       // check that state is equal to the anchor id in the block
       if (!arrayEqual(report.context.state_root, foundBlock.state_root)) {
-        console.log(`[reports] REJECT: BAD_STATE_ROOT report.context.state_root=${toHex(report.context.state_root).slice(0,20)} foundBlock.state_root=${toHex(foundBlock.state_root).slice(0,20)} anchorIdx=${anchorIdx}`);       return { output: { err: ErrorCode.BAD_STATE_ROOT }, postState: preState };
+        return { output: { err: ErrorCode.BAD_STATE_ROOT }, postState: preState };
       }
 
       
@@ -375,7 +363,7 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
       // (i) Basic range check for validator_index
 
       if (validator_index < 0 || validator_index >= VALIDATOR_COUNT) {
-        console.log("[reports] REJECT: BAD_VALIDATOR_INDEX");       return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
+        return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
       }
 
       // (ii) Based on rotation, select the appropriate validator set
@@ -384,7 +372,7 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
 
       if (rotation === "curr") {
         if (validator_index >= postState.curr_validators.length) {
-          console.log("[reports] REJECT: BAD_VALIDATOR_INDEX");       return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
+          return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
         }
         set = "curr";
         pubEdKey = postState.curr_validators[validator_index].ed25519;
@@ -396,53 +384,36 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
           : toHex(pubEdKey);
 
         if (offendersHex.has(pubEdKeyHex)) {
-          console.log("[reports] REJECT: BANNED_VALIDATOR");       return { output: { err: ErrorCode.BANNED_VALIDATOR }, postState: preState };
+          return { output: { err: ErrorCode.BANNED_VALIDATOR }, postState: preState };
         }
 
         // check assigned core in currPerm
         const reportCoreIndex = report.core_index
         const assignedCoreIndex = rotatedCurr[validator_index];
-        console.log("rotation check assigned curr", { assignedCoreIndex, reportCoreIndex });
 
         // TODO: COMMENTED OUT FOR NOW until we can confirm if test vectors for verifying assignments
         // is correct. 
         if (assignedCoreIndex !== report.core_index) {
-          console.log("assignedCoreIndex !== report.core_index",{ assignedCoreIndex, reportCoreIndex});
-          console.log("[reports] REJECT: WRONG_ASSIGNMENT");       return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
+          return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
         }
 
       } else if (rotation === "prev") {
-        // 11.22
-        const guaranteeEpoch = Math.floor(slot / EPOCH_LENGTH);
-        const blockEpoch = Math.floor(input.slot / EPOCH_LENGTH);
-        const usePrevValidators = guaranteeEpoch !== blockEpoch;
-
-        if (usePrevValidators) {
-          if (validator_index >= postState.prev_validators.length) {
-            console.log("[reports] REJECT: BAD_VALIDATOR_INDEX");       return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
-          }
-          set = "prev";
-          pubEdKey = postState.prev_validators[validator_index].ed25519;
-        } else {
-          if (validator_index >= postState.curr_validators.length) {
-            console.log("[reports] REJECT: BAD_VALIDATOR_INDEX");       return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
-          }
-          set = "curr";
-          pubEdKey = postState.curr_validators[validator_index].ed25519;
+        if (validator_index >= postState.prev_validators.length) {
+          return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
         }
+        set = "prev";
+        pubEdKey = postState.prev_validators[validator_index].ed25519;
 
-        console.log("rotation check prevPerm", convertToReadableFormat(basePrev));
 
         const assignedCoreIndex = rotatedPrev[validator_index];
         if (assignedCoreIndex !== report.core_index) {
-          console.log("[reports] REJECT: WRONG_ASSIGNMENT");       return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
+          return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
         }
       } else if (rotation === "too_old") {
 
-        console.log("rotation check report slot too old", slot, "input slot", input.slot);
-        console.log("[reports] REJECT: REPORT_EPOCH_BEFORE_LAST");       return { output: { err: ErrorCode.REPORT_EPOCH_BEFORE_LAST }, postState: preState };
+        return { output: { err: ErrorCode.REPORT_EPOCH_BEFORE_LAST }, postState: preState };
       } else {
-        console.log("[reports] REJECT: WRONG_ASSIGNMENT");       return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
+        return { output: { err: ErrorCode.WRONG_ASSIGNMENT }, postState: preState };
       }
 
       reporterItems.push({ validatorIndex: validator_index, pubEdKey, set });
@@ -452,21 +423,18 @@ console.log("[reports] REJECT: BAD_CORE_INDEX");       return { output: { err: E
       }
 
       if (pubEdKey.length !== 32 || signatureBytes.length !== 64) {
-        console.log("bad signature length", pubEdKey.length, signatureBytes.length);
-        console.log("[reports] REJECT: BAD_SIGNATURE");       return { output: { err: ErrorCode.BAD_SIGNATURE }, postState: preState };
+        return { output: { err: ErrorCode.BAD_SIGNATURE }, postState: preState };
       }
 
       const isVerified = await verifyReportSignature(report, signatureBytes, pubEdKey);
 
       if (!isVerified) {
-        console.log("bad signature in ", sig.validator_index, toHex(sig.signature));
-        console.log("[reports] REJECT: BAD_SIGNATURE");       return { output: { err: ErrorCode.BAD_SIGNATURE }, postState: preState };
+        return { output: { err: ErrorCode.BAD_SIGNATURE }, postState: preState };
       }
       // (TODO: add an assignment check via a whichCore function for WRONG_ASSIGNMENT. Requires Fisher Yates Shuffle algorithm)
     }
 
     finalReporters = finalizeReporters(reporterItems);
-    console.log("finalReporters", convertToReadableFormat(finalReporters));
 
     // 11) If the entire guarantee is good, push to "reported"
     reported.push({

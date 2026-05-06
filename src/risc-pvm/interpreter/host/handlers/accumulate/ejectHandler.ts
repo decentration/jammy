@@ -79,9 +79,10 @@ export const ejectHandler: HostCallHandler = (s, _id, env) => {
   if (!tuple || tuple.length < 16) return finish(s1, HUH);
 
   // GATE: dl[h,l] = [x,y], y < t − D -> OK, otherwise -> HUH
+  // GP uses unsigned modular arithmetic: when t < D, (t - D) wraps to a large positive value
   const y = readU64LE(tuple, 8);
   const t = env.now?.() ?? 0n;
-  if (!(y < (t - EJECT_DELAY))) return finish(s1, HUH);
+  if (!(y < BigInt.asUintN(32, t - EJECT_DELAY))) return finish(s1, HUH);
 
   // EFFECT: s' = xs except s'_b = (xs)_b + d_b
   const newXs: ServiceAccount = { ...xs, balance: xs.balance + dService.balance };

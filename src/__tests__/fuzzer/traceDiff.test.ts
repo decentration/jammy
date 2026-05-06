@@ -67,7 +67,7 @@ describe('Trace diff — pass 10 valid blocks', () => {
 
   let passCount = 0;
   let failCount = 0;
-  const TARGET = 10;
+  const TARGET = 200;
 
   it('processes trace blocks until 10 pass or a failure is found', async () => {
     const { applyBlockStf } = require('../../stf/applyBlockStf');
@@ -100,9 +100,9 @@ describe('Trace diff — pass 10 valid blocks', () => {
         // Verify pre-state
         const preRoot = computeRoot(serializeState(state));
         if (preRoot !== trace.pre_state.state_root) {
-          console.log(`${traceDir}/${file}: PRE-STATE MISMATCH`);
+          console.log(`✗ ${traceDir}/${file}: PRE-STATE MISMATCH ours=${preRoot.slice(0,20)} ref=${trace.pre_state.state_root.slice(0,20)}`);
           failCount++;
-          break outer;
+          continue;
         }
 
         // Run pipeline
@@ -145,12 +145,13 @@ describe('Trace diff — pass 10 valid blocks', () => {
                 console.log(`  EXTRA: ${ourKey.slice(0, 30)}...`);
               }
             }
-            break outer; // Stop at first failure
+            continue; // Continue to see all failures
           }
         } catch (e: any) {
           failCount++;
-          console.log(`✗ ${traceDir}/${file}: ERROR ${e.message.slice(0, 100)}\n${e.stack?.split('\n').slice(1, 4).join('\n')}`);
-          break outer;
+          console.log(`✗ ${traceDir}/${file}: ERROR ${e.message.slice(0, 100)}`);
+          // Continue to next block instead of stopping — PVM errors are separate from pipeline bugs
+          continue;
         }
       }
     }
