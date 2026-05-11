@@ -398,12 +398,24 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
         }
 
       } else if (rotation === "prev") {
-        if (validator_index >= postState.prev_validators.length) {
-          return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
-        }
-        set = "prev";
-        pubEdKey = postState.prev_validators[validator_index].ed25519;
+        // 11.22: use kappa (curr) if same epoch, lambda (prev) if different epoch
+        const guaranteeEpoch = Math.floor(slot / EPOCH_LENGTH);
+        const blockEpoch = Math.floor(input.slot / EPOCH_LENGTH);
+        const usePrevValidators = guaranteeEpoch !== blockEpoch;
 
+        if (usePrevValidators) {
+          if (validator_index >= postState.prev_validators.length) {
+            return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
+          }
+          set = "prev";
+          pubEdKey = postState.prev_validators[validator_index].ed25519;
+        } else {
+          if (validator_index >= postState.curr_validators.length) {
+            return { output: { err: ErrorCode.BAD_VALIDATOR_INDEX }, postState: preState };
+          }
+          set = "curr";
+          pubEdKey = postState.curr_validators[validator_index].ed25519;
+        }
 
         const assignedCoreIndex = rotatedPrev[validator_index];
         if (assignedCoreIndex !== report.core_index) {

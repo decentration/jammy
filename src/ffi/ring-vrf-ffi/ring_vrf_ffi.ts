@@ -55,44 +55,37 @@ const {
 
 // aggregator wrapper
 export function aggregator(ringKeys: string | string[], ringSize: number, srsPath: string): Uint8Array {
-
   let ringKeysStr = typeof ringKeys === 'string'
     ? ringKeys
     : ringKeys.join("");
 
-    console.log("ringKeysStr in aggregator", ringKeysStr);
+  try {
+    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeysStr, "utf-8"));
+    const srsPathBuf  = new Uint8Array(Buffer.from(srsPath + "\0", "utf8"));
+    const outLenBuf = new Int32Array(1);
 
-  // 1) Build null-terminated buffers for ringKeys + srsPath
-  const ringKeysBuf = new Uint8Array(Buffer.from(ringKeysStr, "utf-8"));
-  const srsPathBuf  = new Uint8Array(Buffer.from(srsPath + "\0", "utf8"));
+    const ptrOut = symbols.ring_vrf_ffi_aggregator(
+      ringKeysBuf,
+      ringSize,
+      srsPathBuf,
+      ptr(outLenBuf)
+    );
+    if (!ptrOut) throw new Error("aggregator returned null pointer");
 
-  // out_len as int*
-  const outLenBuf = new Int32Array(1);
-
-  console.log("out length buffer", outLenBuf);  
-
-  console.log("ringKeysBuf", ringKeysBuf);
-
-
-  // 2) call aggregator
-  const ptrOut = symbols.ring_vrf_ffi_aggregator(
-    ringKeysBuf,
-    ringSize,
-    srsPathBuf,
-    ptr(outLenBuf)
-  );
-  if (!ptrOut) throw new Error("aggregator returned null pointer");
-
-  // read length
-  const length = outLenBuf[0];
-  // read pointer => array buffer
-  const abuf = toArrayBuffer(ptrOut, 0, length);
-  const finalBytes = new Uint8Array(abuf.slice(0, length));
-
-  // 3) free pointer
-  symbols.ring_vrf_ffi_free(ptrOut, length);
-console.log("finalBytes", finalBytes);
-  return finalBytes;
+    const length = outLenBuf[0];
+    const abuf = toArrayBuffer(ptrOut, 0, length);
+    const finalBytes = new Uint8Array(abuf.slice(0, length));
+    symbols.ring_vrf_ffi_free(ptrOut, length);
+    return finalBytes;
+  } catch {
+    // Fallback: use CLI binary (for Node/Jest where bun:ffi is mocked)
+    const { execSync } = require('child_process');
+    const path = require('path');
+    const binPath = path.join(__dirname, '../../../ring-vrf/target/release/ring_vrf_aggregator');
+    const input = `${ringKeysStr} ${ringSize} ${srsPath}`;
+    const result = execSync(`echo "${input}" | ${binPath}`, { encoding: 'utf-8' }).trim();
+    return Uint8Array.from(Buffer.from(result, 'hex'));
+  }
 }
 
 /** sign wrapper */
@@ -144,25 +137,36 @@ export function ringVrfVerify(
   auxData: Uint8Array,
   signature: Uint8Array
 ): { ok: boolean; vrfOutput: Uint8Array } {
-  const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys, "utf-8"));
-  const srsBuf      = new Uint8Array(Buffer.from(srsPath + "\0", "utf-8"));
-
-  // store the VRF output in a 32-byte buffer
-  const outVrfBuf = new Uint8Array(32);
-
-  // call verify
-  const ret = symbols.ring_vrf_ffi_verify(
-    ringKeysBuf,
-    ringSize,
-    srsBuf,
-    inputData,   inputData.length,
-    auxData,     auxData.length,
-    signature,   signature.length,
-    outVrfBuf
-  );
-  const ok = (ret === 1);
-
-  return { ok, vrfOutput: outVrfBuf };
+  try {
+    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys, "utf-8"));
+    const srsBuf      = new Uint8Array(Buffer.from(srsPath + "\0", "utf-8"));
+    const outVrfBuf = new Uint8Array(32);
+    const ret = symbols.ring_vrf_ffi_verify(
+      ringKeysBuf,
+      ringSize,
+      srsBuf,
+      inputData,   inputData.length,
+      auxData,     auxData.length,
+      signature,   signature.length,
+      outVrfBuf
+    );
+    return { ok: (ret === 1), vrfOutput: outVrfBuf };
+  } catch {
+    // Fallback: use CLI binary (for Node/Jest where bun:ffi is mocked)
+    const { execSync } = require('child_process');
+    const path = require('path');
+    const binPath = path.join(__dirname, '../../../ring-vrf/target/release/ring-vrf-verify');
+    const inputHex = Buffer.from(inputData).toString('hex');
+    const auxHex = auxData.length > 0 ? Buffer.from(auxData).toString('hex') : '';
+    const sigHex = Buffer.from(signature).toString('hex');
+    const stdin = `${ringKeys}\n${ringSize}\n${srsPath}\n${inputHex}\n${auxHex}\n${sigHex}\n`;
+    const result = execSync(`printf '%s' "${stdin}" | ${binPath}`, { encoding: 'utf-8' }).trim();
+    if (result.startsWith('ok ')) {
+      const vrfHex = result.slice(3);
+      return { ok: true, vrfOutput: Uint8Array.from(Buffer.from(vrfHex, 'hex')) };
+    }
+    return { ok: false, vrfOutput: new Uint8Array(32) };
+  }
 }
 
 /**

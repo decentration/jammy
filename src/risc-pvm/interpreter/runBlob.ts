@@ -78,6 +78,10 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     // Try parsing as A.38 program container
     // If succeed use the extracted code; otherwise treat as raw blob
     parts = rawParts ?? (() => { try { return parseProgramContainer(workingBlob); } catch { return null; } })();
+    if (!parts && workingBlob !== blob) {
+      // Metadata was stripped but parse still failed — debug
+      console.log(`[runBlob] WARN: container parse failed after metadata strip (stripped ${blob.length - workingBlob.length}B, remaining ${workingBlob.length}B, first4=[${Array.from(workingBlob.slice(0, 4)).map(b => '0x' + b.toString(16)).join(',')}])`);
+    }
     innerBlob = parts?.code ?? workingBlob;
   }
 
@@ -206,8 +210,8 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
       // Copy A.38 data segments to memory per GP (A.40-A.41)
       // Without this, the RW data at 0x30000 is zero and causes infinite loops
       if (parts) {
-        const RO_BASE = 2 * ZZ;   // Read-only data base (GP A.40)
-        const RW_BASE = 3 * ZZ;   // Read-write data base (GP A.41)
+        const RO_BASE = ZZ;        // GP A.40: read-only data at address ZZ
+        const RW_BASE = 2 * ZZ + ZZ * Math.ceil(parts.readOnly.length / ZZ);  // GP A.41: 2*ZZ + Z(|o|)
 
         if (parts.readOnly.length > 0) {
           mem.set(parts.readOnly, RO_BASE);
@@ -215,6 +219,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
         if (parts.readWrite.length > 0) {
           mem.set(parts.readWrite, RW_BASE);
         }
+        console.log(`[runBlob:mem] RO_BASE=0x${RO_BASE.toString(16)} RW_BASE=0x${RW_BASE.toString(16)} roLen=${parts.readOnly.length} rwLen=${parts.readWrite.length}`);
       }
 
       return mem;
@@ -231,7 +236,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
       // Use opts.heapPointer if passed (from layoutMemory), otherwise compute from parts
       heapPointer: opts.heapPointer ?? (() => {
         if (parts) {
-          const RW_BASE = 3 * ZZ;
+          const RW_BASE = 2 * ZZ + ZZ * Math.ceil(parts.readOnly.length / ZZ); // GP A.41
           const rwLen = parts.readWrite.length;
           const reservePages = parts.reservePages;
           // P(rwLen) = ZP * ceil(rwLen/ZP) - rounds rwLen up to page boundary

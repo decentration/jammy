@@ -23,8 +23,8 @@ export const TOTAL_GAS_FOR_WORK_PACKAGE_REFINE_LOGIC = 5000000000n // GR = 5, 00
 export const TOTAL_GAS_FOR_WORK_PACKAGE_IS_AUTHORIZED_LOGIC = 50000000n  // GI = 50, 000, 000: The gas allocated to invoke a work-package’s Is-Authorized logic. 
 export const MAX_EXTRINSICS_IN_WORK_PACKAGE = 128 // T = 128: The maximum number of extrinsics in a work-package.
 export const MAX_IMPORTS_EXPORTS_IN_WORK_PACKAGE = 3072 // WM = 3, 072: The maximum number of imports and exports in a work-package.
-export const PERIOD_FOR_EXPUNGING_PREIMAGES = 19200 // D = 19, 200: The period in timeslots after which an unreferenced preimage may be expunged.
+export const PERIOD_FOR_EXPUNGING_PREIMAGES = 32; // D for tiny chain (full: 19200)
 
 // Erasure-coding
-export const WE_OVERRIDE = 684;   // WE = 1024: basic size of erasure-coded pieces
+export const WE_OVERRIDE = 4;     // WE for tiny chain: ceil((V-1)/3)*2 = ceil(5/3)*2 = 4
 export const WP_OVERRIDE = 6;     // WP = 4: number of erasure-coded pieces per segment

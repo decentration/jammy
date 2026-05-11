@@ -29,6 +29,7 @@ import { PendingReportsCodec } from './codecs/PendingReportsCodec';
 import { ServiceAccountHeaderCodec, ServiceAccountHeader, ServiceAccount, ServiceInnerData } from './codecs/service';
 import { AccumulatedQueueCodec } from '../../stf/accumulate/codecs/AccumulatedQueueCodec';
 import { ChapterID } from './chapters';
+import { blake2b } from 'blakejs';
 
 /**
  * C3(s, h) key format (GP D.1):
@@ -258,11 +259,25 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
   const allSvcIds = new Set([...serviceHeaders.keys(), ...serviceC3Entries.keys()]);
 
   for (const svcId of allSvcIds) {
-    const header = serviceHeaders.get(svcId) ?? { code_hash: new Uint8Array(32), balance: 0n };
+    const header: ServiceAccountHeader = serviceHeaders.get(svcId) ?? {
+      code_hash: new Uint8Array(32), 
+      balance: 0n,
+      min_item_gas: 0n, 
+      min_memo_gas: 0n, 
+      storage_offset: 0n, 
+      footprint: 0n,
+      items: 0, 
+      creation_slot: 0, 
+      accumulation_slot: 0, 
+      parent_service: 0,
+    };
     const c3s = serviceC3Entries.get(svcId) ?? [];
 
-    // C3 entries contain H(h) in the key — we can't reverse to classify
-    // storage vs preimage vs lookup. Store as raw for direct passthrough.
+    // C3 entries contain H(h) in the key. Storage reads must go through the
+    // trie using C3 key computation: READ(key) -> compute h = E4(0xFFFFFFFF) concat key, 
+    // then C3(svcId, h), and look up in the raw C3 map.
+    // We can't recover the original storage key from H(h), so we store C3 entries
+    // as a map from H(h) -> value for fast lookup during PVM execution.
     const data: ServiceInnerData = {
       storage: [],
       preimages: [],
@@ -271,9 +286,7 @@ export function deserializeState(kvs: [Uint8Array, Uint8Array][]): State {
     services[svcId] = { header, data, _rawC3: c3s };
   }
 
-  // State.services is typed as ServiceAccount (singular) but functionally holds
-  // a Record<number, ServiceAccount> map. Cast through unknown until the State type is updated.
-  partial.services = services as unknown as ServiceAccount;
+  partial.services = services;
 
   return partial as State;
 }

@@ -12,6 +12,8 @@ import { computeThresholdBalance } from "./helpers";
 import { encodeProtocolInt } from "../../codecs/IntegerCodec";
 import { buildAccumulateInputSequence } from "../../codecs/InputSequenceCodec";
 import { ENTRY_ACCUMULATE } from "../../risc-pvm/interpreter/initializer/initRegisters";
+import { hash } from '../../utils/crypto';
+import { makeStateKey } from '../../state/serialization/key';
 
 
 
@@ -97,6 +99,22 @@ export async function accumulateSingleService(
     const keyHex = Buffer.from(key).toString("hex");
     seeded.set(keyHex, value);
     originalStorageSizes.set(keyHex, value.length);
+  }
+
+  // Build C3-indexed storage from raw trie entries (D.1).
+  // C3 trie key = makeStateKey(svcIdBytes, H(h)) where H = blake2b.
+  // We index by the H(h) portion (27 bytes at positions [1,3,5,7,8..30])
+  // so READ can compute H(E4(0xFFFFFFFF) ⌢ storageKey) and look up the value.
+  const c3StorageMap = new Map<string, Uint8Array>();
+  const rawC3 = svc.data._rawC3 ?? [];
+  if (rawC3.length > 0 && seeded.size === 0) {
+    for (const [c3key, value] of rawC3) {
+      // Extract H(h) from C3 key — same layout as makeStateKey produces
+      const hh = new Uint8Array(27);
+      hh[0] = c3key[1]; hh[1] = c3key[3]; hh[2] = c3key[5]; hh[3] = c3key[7];
+      hh.set(c3key.subarray(8, 31), 4);
+      c3StorageMap.set(Buffer.from(hh).toString("hex"), value);
+    }
   }
 
   // Encode args first so we can provide them via both args zone AND paramBlob vector
@@ -265,6 +283,23 @@ export async function accumulateSingleService(
       } as any,
     },
   });
+
+  // Wrap getStorage to fall back to C3-indexed trie entries for services
+  // that have raw C3 data but no pre-seeded storage (fuzzer).
+  if (c3StorageMap.size > 0) {
+    const origGet = env.getStorage!;
+    env.getStorage = (key: Uint8Array): Uint8Array | undefined => {
+      // First check staged/seeded storage
+      const staged = origGet(key);
+      if (staged !== undefined) return staged;
+
+      // Fall back to C3 trie lookup (D.2):
+      // h = E4(0xFFFFFFFF) concat storageKey, then H(h) = blake2b(h)
+      const h = concatAll(u32.enc(0xFFFFFFFF), key.subarray(0, Math.min(key.length, 32)));
+      const hh = hash(h);
+      return c3StorageMap.get(Buffer.from(hh.subarray(0, 27)).toString("hex"));
+    };
+  }
 
   const advertised = serviceItems.reduce(
     (sum: bigint, it: any) => sum + (coerceU64(it.accumulate_gas) ?? 0n),

@@ -192,11 +192,6 @@ const loadImmHandler: ExecutionHandler = (state, [rA, imm]) => {
     if (process.env.JAM_DEBUG_VM === "1") {
         if (DBG_STEP) console.log(`[loadImm] rA=${rA} imm=0x${BigInt(imm).toString(16)} (${imm})`);
     }
-    // Debug PC=17438
-    if (state.pc === 17438) {
-        console.log(`[loadImm PC=17438] rA=${rA} imm=0x${BigInt(imm).toString(16)} (${imm})`);
-    }
-
     return {
         ...state,
         registers,

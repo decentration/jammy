@@ -1,5 +1,5 @@
 import { Codec } from "scale-ts";
-import { decodeWithBytesUsed, DiscriminatorCodec, encodeProtocolInt } from "./index";
+import { decodeWithBytesUsed, DiscriminatorCodec } from "./index";
 import { Bytes, u32 } from "scale-ts";
 import { Context } from "../types/types";
 
@@ -29,9 +29,9 @@ export const ContextCodec: Codec<Context> = [
 
     // slot => 4 bytes
 
-    // instead of above we need to encodeProtocolInt for lookup_anchor_slot
-    const encLookupAnchorSlot = encodeProtocolInt(ctx.lookup_anchor_slot);
-    out.set(encLookupAnchorSlot, offset);
+    // lookup_anchor_slot as u32 LE (4 bytes fixed)
+    const encLookupAnchorSlot = new DataView(out.buffer, offset, 4);
+    encLookupAnchorSlot.setUint32(0, ctx.lookup_anchor_slot, true);
     offset += 4;
     
     const encPre = DiscriminatorCodec(Bytes(32)).enc(ctx.prerequisites);

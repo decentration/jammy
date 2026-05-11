@@ -18,28 +18,47 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
   
   if (!key) return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
 
-  // This implementation’s STF models service storage as raw key/value pairs.
-  // Resolve against the host env’s committed+staged storage map.
-  const value = env.getStorage?.(key);
+  // B.7: service index s determines which service’s storage to read from.
+  // If s = NONE (2^64-1) or matches current service, read from current service.
+  // Otherwise read from the specified service’s committed storage.
+  const NONE_VAL = (1n << 64n) - 1n;
+  const serviceId = BigInt.asUintN(64, selRaw);
+  let value: Uint8Array | undefined;
+
+  const currentSvcId = env.acc?.allocator?.env?.currentServiceId;
+  if (serviceId === NONE_VAL || serviceId === currentSvcId) {
+    // Read from current service’s storage (includes staged writes)
+    value = env.getStorage?.(key);
+  } else {
+    // Read from another service’s committed storage
+    const otherAcct = env.getService(serviceId);
+    if (otherAcct) {
+      const keyHex = Buffer.from(key).toString("hex");
+      value = otherAcct.storage.get(keyHex);
+    }
+  }
 
   if (!value) return finish(s1, NONE);  // key missing
 
-  // 5. slice blob
+  // 5. slice blob — B.7: copy min(fz, |v| - fo) bytes
+  // When fz=0, zero bytes are copied (query-only: r7 returns |v|)
   const vLength = value.length;
   const f = Math.min(fOff, vLength);
-  if (len === 0) len = vLength - f;
-  const slice = value.subarray(f, f + Math.min(len, vLength - f));
+  const copyLen = Math.min(len, vLength - f);
+  const slice = value.subarray(f, f + copyLen);
 
   // //6. TODO! storage full placeholder. (After Refine/Accumulate is complete we update this)
   // const isStoreFull = env.isFull?.() ?? false;
   // if (isStoreFull) return finish(s1, FULL);
 
-  // 7. write bytes to destination
-  const s2 = writeBytes(s1, dest, slice);
-  if (s2.exit?.type === ExitReasonType.PageFault) return { state: { ...s1, exit:{type: ExitReasonType.Panic} }, ok: true };
-  // 7. success!!
+  // 7. write bytes to destination (skip if nothing to copy)
+  let s2 = s1;
+  if (copyLen > 0) {
+    s2 = writeBytes(s1, dest, slice);
+    if (s2.exit?.type === ExitReasonType.PageFault) return { state: { ...s1, exit:{type: ExitReasonType.Panic} }, ok: true };
+  }
+  // 8. success — r7 = value length
   const regs = s2.registers.slice();
   regs[7] = BigInt(vLength);
-  regs[6] = 0n; // conformance ABI: clear error register on success
   return { state: { ...s2, registers: regs }, ok: true };
 };

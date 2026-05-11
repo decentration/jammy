@@ -106,7 +106,7 @@ export function decodeInstruction(memory: Uint8Array, pc: number, opcodeBits: bo
     }
 
     case InstructionAddressTypes.ONE_REGISTER_ONE_IMMEDIATE: {
-      // A.24 
+      // A.24
       const ctl = memory[pc + 1]; // control byte
       const rA = ctl & 0x0F;
       const lX = Math.min(4, Math.max(0, length - 1)); // length of immediate, capped at 4 bytes

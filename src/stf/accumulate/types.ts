@@ -107,6 +107,7 @@ export interface AccountData {
     preimage_blobs?: PreimagesBlob, // JSON test vector field name
     preimages_status: PreimagesStatus, // TODO apply to accumulate pipeline logic
     preimage_requests?: PreimagesStatus, // JSON test vector field name
+    _rawC3?: [Uint8Array, Uint8Array][]; // Raw C3 trie entries for storage lookup (fuzzer traces)
 }
 
 export type PreimagesBlob = PreimagesBlobItem[];

@@ -26,7 +26,8 @@ export function applySafroleStf(
   // 2) tau
   postState.tau = input.slot;
 
-  if (postState.tau >= CONTEST_DURATION && input.extrinsic?.length > 0) {
+  // GP 6.17: tickets only valid in first Y slots of each epoch
+  if ((postState.tau % EPOCH_LENGTH) >= CONTEST_DURATION && input.extrinsic?.length > 0) {
       return { output: { err: ErrorCode.UNEXPECTED_TICKET }, postState: preState };
   }
 
@@ -87,14 +88,15 @@ export function applySafroleStf(
        return { output: { err: ErrorCode.BAD_TICKET_ATTEMPT }, postState: preState };
      }
  
-     // ring VRF verify ...
-     const ringKeysStr = preState.gamma_k
+     // ring VRF verify — use POST-rotation state for ring keys and entropy
+     // At epoch boundaries, yk and neta have been rotated by handleSingleEpochChange
+     const ringKeysStr = postState.gamma_k
        .map(v => Buffer.from(v.bandersnatch).toString("hex"))
        .join(" ");
- 
+
      const verifyResult = verifyTicketSignature({
        ringKeysStr,
-       entropy2: Buffer.from(preState.eta[2]).toString("hex"),
+       entropy2: Buffer.from(postState.eta[2]).toString("hex"),
        attempt: ticketEnv.attempt,
      }, ticketEnv.signature);
  
