@@ -101,7 +101,7 @@ describe("ΩR read handler", () => {
     mem.set([0x66,0x6f,0x6f], KEY_ADDR);
 
     const env = makeHostEnv();  // empty storage
-    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false, heapPointer: DST_ADDR + 0x1000 });
     console.log(st.registers);
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -142,7 +142,7 @@ describe("ΩR read handler", () => {
   
     const mem = new Uint8Array(1 << 20);
     const env = makeHostEnv();
-    const st  = runBlob(badBlob, 100n, { env, memInit: mem, strictVm: false });
+    const st  = runBlob(badBlob, 100n, { env, memInit: mem, strictVm: false, heapPointer: DST_ADDR + 0x1000 });
   
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);

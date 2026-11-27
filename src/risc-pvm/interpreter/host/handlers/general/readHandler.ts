@@ -1,4 +1,5 @@
 import { readBytes, writeBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { NONE } from "../../consts";
 import { finish } from "../../helpers";
@@ -14,6 +15,10 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
   let   len  = Number(s.registers[12]);  // length‑requested
 
   // 1. read key bytes from memory - panic if unmapped
+  // GP ΩR: k = µ[kO..kO+kZ] if ⊆ Vµ else ∇; v=∇ → ☇. An empty range is always ⊆ Vµ.
+  if (kz > 0 && checkAccess(s.context!.pageTable, ko, kz, false) !== undefined) {
+    return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "read-key-oob" } }, ok: true };
+  }
   const { bytes: key, state: s1 } = readBytes(s, ko, kz);
   
   if (!key) return { state: s1, ok: true }; // propagate page fault
@@ -63,6 +68,10 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
   // 7. write bytes to destination (skip if nothing to copy)
   let s2 = s1;
   if (copyLen > 0) {
+    // GP ΩR: N(o..o+l) ⊄ V*µ → ☇.
+    if (checkAccess(s1.context!.pageTable, dest, copyLen, true) !== undefined) {
+      return { state: { ...s1, exit: { type: ExitReasonType.Panic, detail: "read-dest-oob" } }, ok: true };
+    }
     s2 = writeBytes(s1, dest, slice);
     if (s2.exit?.type === ExitReasonType.PageFault) return { state: s2, ok: true }; // propagate page fault
   }

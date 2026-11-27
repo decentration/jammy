@@ -1,4 +1,5 @@
 import { writeBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { NONE } from "../../consts";
 import { encodeInfoHelper } from "../../helpers";
@@ -51,6 +52,10 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
   // if l > 0, attempt the write; panic on OOB (read-only / unmapped)
   let s1 = s;
   if (l > 0) {
+    // GP ΩI: N(o..o+l) ⊄ V*µ → ☇.
+    if (checkAccess(s.context!.pageTable, dest, l, true) !== undefined) {
+      return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "info-dest-oob" } }, ok: true };
+    }
     const next = writeBytes(s, dest, v.subarray(f, f + l));
     if (next.exit?.type === ExitReasonType.PageFault) {
       return { state: next, ok: true }; // propagate page fault

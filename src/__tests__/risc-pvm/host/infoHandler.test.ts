@@ -65,7 +65,7 @@ describe("ΩI info handler", () => {
     });
     env.acc.allocator.env.deltas.set(cur, sa);
     env.encodeInfo = encodeInfoHelper;
-    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
+    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false, heapPointer: DEST + 0x1000 });
 
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES));
     expect(st.memory.slice(DEST, DEST + INFO_BYTES)).toEqual(encodeInfoHelper(sa));
@@ -103,7 +103,7 @@ describe("ΩI info handler", () => {
 
     env.acc.allocator.env.deltas.set(id, sa);
 
-    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
+    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false, heapPointer: DEST + 0x1000 });
 
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES));
     expect(st.memory.slice(DEST, DEST + INFO_BYTES)).toEqual(encodeInfoHelper(sa));
@@ -134,7 +134,7 @@ describe("ΩI info handler with newer encodeInfoHelper", () => {
     env.encodeInfo = () => encodeSa;
 
     const mem = new Uint8Array(1 << 20);
-    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false, heapPointer: DEST + 0x1000 });
 
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES));                 // <-- Sv
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -152,7 +152,7 @@ describe("ΩI info handler v0.7.2 (GP #480)", () => {
     });
     env.acc.allocator.env.deltas.set(cur, sa);
     env.encodeInfo = encodeInfoHelper;
-    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
+    const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false, heapPointer: DEST + 0x1000 });
 
     // v0.7.2: only r7 is set to vLength
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES)); // vLength

@@ -1,4 +1,5 @@
 import { readBytes, writeBytes }      from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType }             from "../../../types";
 import { NONE, WHO, WILDCARD }                  from "../../consts";
 import { finish }                     from "../../helpers";
@@ -13,6 +14,10 @@ export const lookupHandler: HostCallHandler = (s, _id, env) => {
   const fOff   = Number(s.registers[10]); // offset into found preimage
   let len      = Number(s.registers[11]); // number of  bytes to copy from the preimage
 
+  // GP ΩL: h = µ[h..h+32] if ⊆ Vµ else ∇; v=∇ → ☇.
+  if (checkAccess(s.context!.pageTable, hOff, 32, false) !== undefined) {
+    return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "lookup-hash-oob" } }, ok: true };
+  }
   const { bytes: hashBytes, state: s1 } = readBytes(s, hOff, 32);
   if (!hashBytes) return { state: s1, ok: true }; // propagate page fault
   
@@ -49,6 +54,10 @@ export const lookupHandler: HostCallHandler = (s, _id, env) => {
 
   let s2 = s1;
   if (copyLen > 0) {
+    // GP ΩL: N(o..o+l) ⊄ V*µ → ☇.
+    if (checkAccess(s1.context!.pageTable, dest, copyLen, true) !== undefined) {
+      return { state: { ...s1, exit: { type: ExitReasonType.Panic, detail: "lookup-dest-oob" } }, ok: true };
+    }
     s2 = writeBytes(s1, dest, slice);
     if (s2.exit?.type === ExitReasonType.PageFault) return { state: s2, ok: true }; // propagate page fault
   }

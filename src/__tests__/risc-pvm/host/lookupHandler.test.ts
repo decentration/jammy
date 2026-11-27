@@ -44,7 +44,7 @@ describe("ΩL lookup handler", () => {
       preimages: new Map<string, Uint8Array>().set(Buffer.from(HASH).toString("hex"), VALUE),
     }));
 
-    const st = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false, heapPointer: DEST_ADDR + 0x1000 });
 
     expect(st.registers[7]).toBe(BigInt(VALUE.length));
     expect(st.memory.slice(DEST_ADDR, DEST_ADDR+VALUE.length)).toEqual(VALUE);
@@ -76,7 +76,7 @@ describe("ΩL lookup handler", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(new Uint8Array(32).fill(1), HASH_ADDR);
 
-    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
+    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false, heapPointer: DEST_ADDR + 0x1000 });
 
     expect(st.registers[7]).toBe(NONE);
   });

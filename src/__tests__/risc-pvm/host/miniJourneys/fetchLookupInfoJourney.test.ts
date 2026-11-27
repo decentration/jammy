@@ -135,7 +135,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     const hexKey   = Buffer.from(H).toString("hex");
     expect(hexInMem).toBe(hexKey);
   
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, strictVm: false });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: DST + 0x10000, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(BigInt(PREIMAGE.length));
     expect(st.memory.slice(DST, DST+6)).toEqual(PREIMAGE.subarray(5, 11));
