@@ -24,11 +24,9 @@ export function applyPreimagesStf(
       if (prevRequester < currRequester) {
         continue;
         } else if (prevRequester > currRequester) {
-          console.log("prevRequester and currRequester", prevRequester, currRequester);
           return { output: { err: ErrorCode.PREIMAGES_NOT_SORTED_UNIQUE }, postState: preState };
         } else if (prevRequester == currRequester) {
           if (!isLexicographicallyAscending(prevBlob, currBlob)) {
-          console.log("prevRequester and currRequester", prevRequester, currRequester);
           return { output: { err: ErrorCode.PREIMAGES_NOT_SORTED_UNIQUE }, postState: preState };
         } else {
           continue;
@@ -49,32 +47,26 @@ export function applyPreimagesStf(
       if (!account) {
         return { output: { err: ErrorCode.PREIMAGE_UNNEEDED }, postState: preState };
       }
-      const metaEntry = account.data.lookup_meta.find((meta) => meta.key.length === p.blob.length);
-      console.log("metaEntry", metaEntry);
-
       // ii) Compute hash of the blob
       const hash = blake2b(p.blob, undefined, 32);
-      console.log("hashed blake2b", toHex(hash), hash);
 
-      // iii) Check if there is an existing preimage for the hash and if so skip it 
+      // The lookup-meta entry is keyed by (hash, length) — match on BOTH so that two
+      // solicited preimages of the same length don't mark each other's entry.
+      const metaEntry = account.data.lookup_meta.find(
+        (meta) => compareBytes(meta.key.hash, hash) === 0 && meta.key.length === p.blob.length
+      );
+
+      // iii) Check if there is an existing preimage for the hash and if so skip it
       const alreadyExistsInPreimage = account.data.preimages.some((m) => compareBytes(m.hash, hash) === 0);
-      console.log("alreadyExists", alreadyExistsInPreimage);
       if (alreadyExistsInPreimage) {
-        console.log("alreadyExists", alreadyExistsInPreimage);
         return { output: { err: ErrorCode.PREIMAGE_UNNEEDED }, postState: preState };
-       
       }
 
       const alreadyExistsInLookupMeta = account.data.lookup_meta.some((m) => compareBytes(m.key.hash, hash) === 0);
-      if (alreadyExistsInLookupMeta) {
-        console.log("alreadyExistsInLookupMeta", alreadyExistsInLookupMeta);
-      }
       if (!alreadyExistsInLookupMeta) {
         // unneded preimage
         return { output: { err: ErrorCode.PREIMAGE_UNNEEDED }, postState: preState };
       }
-
-      console.log("we are here", alreadyExistsInLookupMeta);
 
       // iv) Check if there is an existing meta entry for the hash length and if not throw error, if so then update
       if (!metaEntry) {
