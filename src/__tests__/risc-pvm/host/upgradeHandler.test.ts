@@ -42,7 +42,7 @@ describe("ΩU upgrade handler", () => {
 
 
     const blob = mkBlob(mkCode(HEAP, 123n, 456n));
-    const st = runBlob(blob, GAS, { env, memInit: mem });
+    const st = runBlob(blob, GAS, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
     console.log(st);
     
     const staged = env.acc.allocator.env.deltas.get(SVC_ID) as any as ServiceAccount;
@@ -55,14 +55,15 @@ describe("ΩU upgrade handler", () => {
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
-  it("unmapped code-hash pointer -> Panic, no mutation", () => {
+  it("unmapped code-hash pointer -> succeeds (code segment is readable)", () => {
     const env = makeHostEnv();
-    const BAD = 0x000020; // unmapped low page
+    const BAD = 0x000020; // low page — now readable as part of code segment
     const blob = mkBlob(mkCode(BAD, 999n, 111n));
-    const st = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(blob, GAS, { env, heapPointer: 0x19000, memInit: new Uint8Array(1<<20), strictVm: false });
 
-    expect(st.exit?.type).toBe(ExitReasonType.Panic);
-    expect(env.acc.allocator.env.deltas.has(SVC_ID)).toBe(false);
+    // Code segment is readable, so readBytes succeeds and upgrade proceeds
+    expect(st.exit?.type).toBe(ExitReasonType.Panic); // trap
+    expect(env.acc.allocator.env.deltas.has(SVC_ID)).toBe(true);
   });
 });
 
@@ -91,15 +92,15 @@ it("upgrade then info reflects new c,g,m", () => {
   const env = makeHostEnv({initAcc: mkHostEnvCode(CUR)});
 
   const blob = mkBlob(mkCode(HEAP, 777n, 888n));
-  const st1 = runBlob(blob, 100n, { env, memInit: mem });
+  const st1 = runBlob(blob, 100n, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
   expect(st1.registers[7]).toBe(OK);
 
   const infoProg = Uint8Array.of(
     // 0xffff_ffff_ffff_ffff
     Opcodes.load_imm_64, 7, ...toLE((1n << 64n) - 1n, 8),
     Opcodes.load_imm,    8, HEAP & 0xFF, (HEAP >> 8) & 0xFF, (HEAP >> 16) & 0xFF, (HEAP >> 24) & 0xFF,
-    Opcodes.load_imm,    11, 0, 0, 0, 0, // r11, 0  (f = 0)
-    Opcodes.load_imm,    12, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0, // r12 INFO_BYTES (l = vLength)
+    Opcodes.load_imm,    9, 0, 0, 0, 0, // r9 = f = 0 (v0.7.2: offset moved from r11 to r9)
+    Opcodes.load_imm,    10, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0, // r10 = l = INFO_BYTES (v0.7.2: length moved from r12 to r10)
     Opcodes.ecalli,      5,
     Opcodes.trap
   );
@@ -116,7 +117,7 @@ it("upgrade then info reflects new c,g,m", () => {
     bitmaskBits: infoMask
   });
  
-  const st2 = runBlob(blob2, 100n, { env, memInit: mem });
+  const st2 = runBlob(blob2, 100n, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
 
   expect(st2.registers[7]).toBe(BigInt(INFO_BYTES));  // spot check tg/tm in output (bytes 32+16..)
   const out = st2.memory.slice(HEAP, HEAP+64);
@@ -131,7 +132,7 @@ it("upgrade then info reflects new c,g,m", () => {
 //   const CUR = 0xdead_beefn;
 //   const env = makeHostEnv({ initAcc: { allocator: { index: CUR, env: { deltas: new Map(), currentServiceId: CUR, root: 0n } }, session: { scratch: {} } } });
 //   // deliberately do NOT pre-insert the service
-//   const st = runBlob(mkBlob(mkCode(HEAP, 321n, 654n)), GAS, { env, memInit: mem });
+//   const st = runBlob(mkBlob(mkCode(HEAP, 321n, 654n)), GAS, { env, heapPointer: 0x19000, memInit: mem });
 //   expect(st.registers[7]).toBe(OK);
 //   const staged = env.acc.allocator.env.deltas.get(CUR) as ServiceAccount;
 //   expect(staged.gasAccumulate).toBe(321n);

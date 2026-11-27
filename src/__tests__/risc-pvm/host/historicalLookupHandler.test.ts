@@ -10,7 +10,7 @@ const DEST_ADDR  = 0x19000;
 const BAD_ADDR  = 0x20000;
 
 function makeCode (opts?: {srvIdx?: number; hashAddr?: number; destAddr?: number; fOff: number, len: number}) : Uint8Array { const {
-  srvIdx = 0xFFFF_FFFF, hashAddr = HASH_ADDR, destAddr = DEST_ADDR, fOff = 0, len = 0}
+  srvIdx = 0xFFFF_FFFF, hashAddr = HASH_ADDR, destAddr = DEST_ADDR, fOff = 0, len = 0xFFFF}
   = opts ?? { };
 
   return Uint8Array.of(
@@ -40,7 +40,7 @@ describe("ΩH historical_lookup handler", () => {
 
     const imgs  = new Map<string,Uint8Array>().set(Buffer.from(HASH).toString("hex"), VALUE);    const env   = makeHostEnv({now: 0n,capBytes: Infinity,preImage: imgs});
 
-    const st = runBlob(blob(), 100n, { env, memInit: mem });
+    const st = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false, heapPointer: DEST_ADDR + 0x1000 });
 
     expect(st.registers[7]).toBe(BigInt(VALUE.length));
     expect(st.memory.slice(DEST_ADDR, DEST_ADDR + VALUE.length)).toEqual(VALUE);
@@ -52,14 +52,14 @@ describe("ΩH historical_lookup handler", () => {
     const mem  = new Uint8Array(1<<20);
     mem.set(HASH, HASH_ADDR);
 
-    const st = runBlob(blob(), 100n, { env: makeHostEnv(), memInit: mem });
+    const st = runBlob(blob(), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
 
-    expect(st.registers[7]).toBe(NONE);
+    expect(BigInt.asUintN(64, st.registers[7])).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
   it("hash bytes unmapped -> Panic", () => {
-    const st = runBlob(blob(), 100n, { env: makeHostEnv(), memInit: new Uint8Array(1<<20) });
+    const st = runBlob(blob(), 100n, { env: makeHostEnv(), memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
@@ -68,9 +68,9 @@ describe("ΩH historical_lookup handler", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(new Uint8Array(32).fill(2), HASH_ADDR);
 
-    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem });
+    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
 
-    expect(st.registers[7]).toBe(WHO);
+    expect(BigInt.asUintN(64, st.registers[7])).toBe(WHO);
   });
 
   it("dest in R/O page -> Panic", () => {
@@ -84,7 +84,7 @@ describe("ΩH historical_lookup handler", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(new Uint8Array(32).fill(3), HASH_ADDR);
 
-    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem });
+    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });

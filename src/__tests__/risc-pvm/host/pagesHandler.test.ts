@@ -30,27 +30,27 @@ test("pages ok: R over existing pages, r7=OK", () => {
   env.machineTable.set(0, { p:new Uint8Array([0]), u:{ vPages:new Map(), aPages:new Map([[16,1],[17,1]]) }, i:0 });
 
   // r=3 (R, no zero), p=16, c=2
-  const st = runBlob(mkBlob(mkCode(0,16,2,3)), GAS, { env, memInit:new Uint8Array(1<<20) });
+  const st = runBlob(mkBlob(mkCode(0,16,2,3)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   expect(st.registers[7]).toBe(OK);
 });
 
 test("pages who: missing machine", () => {
   const env = makeHostEnv();
-  const st = runBlob(mkBlob(mkCode(7,16,1,1)), GAS, { env, memInit:new Uint8Array(1<<20) });
+  const st = runBlob(mkBlob(mkCode(7,16,1,1)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   expect(st.registers[7]).toBe(WHO);
 });
 
 test("pages huh: r>4", () => {
   const env = makeHostEnv();
   env.machineTable.set(0, { p:new Uint8Array([0]), u:{ vPages:new Map(), aPages:new Map() }, i:0 });
-  const st = runBlob(mkBlob(mkCode(0,16,1,5)), GAS, { env, memInit:new Uint8Array(1<<20) });
+  const st = runBlob(mkBlob(mkCode(0,16,1,5)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   expect(st.registers[7]).toBe(HUH);
 });
 
 test("pages huh: p<16", () => {
   const env = makeHostEnv();
   env.machineTable.set(0, { p:new Uint8Array([0]), u:{ vPages:new Map(), aPages:new Map() }, i:0 });
-  const st = runBlob(mkBlob(mkCode(0,0,1,1)), GAS, { env, memInit:new Uint8Array(1<<20) });
+  const st = runBlob(mkBlob(mkCode(0,0,1,1)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   expect(st.registers[7]).toBe(HUH);
 });
 
@@ -58,6 +58,6 @@ test("pages huh: r>2 but target empty", () => {
   const env = makeHostEnv();
   env.machineTable.set(0, { p:new Uint8Array([0]), u:{ vPages:new Map(), aPages:new Map() }, i:0 });
   // r=4 wants W w/o zeroing; target page 16 is currently empty => HUH
-  const st = runBlob(mkBlob(mkCode(0,16,1,4)), GAS, { env, memInit:new Uint8Array(1<<20) });
+  const st = runBlob(mkBlob(mkCode(0,16,1,4)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   expect(st.registers[7]).toBe(HUH);
 });

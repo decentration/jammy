@@ -26,7 +26,7 @@ describe("ΩY yield handler", () => {
     const env = makeHostEnv(); // acc.session.yield starts undefined
     const blob = makeBlob(prog(HEAP), bitmask );
 
-    const st = runBlob(blob, GAS, { env, memInit: mem });
+    const st = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     // host sets r7=OK; panic occurs after because of trap (like other tests)
     expect(st.registers[7]).toBe(OK);
@@ -37,14 +37,16 @@ describe("ΩY yield handler", () => {
     expect(Buffer.from(env.acc.session.yield!)).toEqual(Buffer.from(H));
   });
 
-  it("unmapped pointer -> Panic; no session change", () => {
+  it("code segment pointer -> reads from code, r7=OK", () => {
+    // GP A.42: code segment (0 to ZZ-1) is always readable
+    // Reading 32B from code at offset 0x20 should succeed, not panic
     const env = makeHostEnv();
-    const blob = makeBlob(prog(0x20), bitmask); // below 64KiB
+    const blob = makeBlob(prog(0x20), bitmask);
 
-    const st = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
 
-    expect(st.exit?.type).toBe(ExitReasonType.Panic);
-    expect(env.acc.session.yield).toBeUndefined(); // should not have written anything to session on failure
+    expect(st.registers[7]).toBe(OK);
+    expect(env.acc.session.yield).toBeDefined();
   });
 
   it("second yield overwrites previous value", () => {
@@ -57,14 +59,14 @@ describe("ΩY yield handler", () => {
     mem.set(H1, HEAP);
 
     // first call
-    let st = runBlob(makeBlob(prog(HEAP), bitmask), GAS, { env, memInit: mem });
+    let st = runBlob(makeBlob(prog(HEAP), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(OK);
     expect(Buffer.from(env.acc.session.yield!)).toEqual(Buffer.from(H1));
 
     // second call with different 32B hash
     const HEAP2 = HEAP + 0x100;
     mem.set(H2, HEAP2);
-    st = runBlob(makeBlob(prog(HEAP2), bitmask), GAS, { env, memInit: mem });
+    st = runBlob(makeBlob(prog(HEAP2), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(OK);
     expect(Buffer.from(env.acc.session.yield!)).toEqual(Buffer.from(H2));
   });

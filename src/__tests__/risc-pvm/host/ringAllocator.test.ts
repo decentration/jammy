@@ -3,8 +3,8 @@ import { makeHostEnv } from "../../../risc-pvm/interpreter/host/hostEnvInterface
 import { Opcodes } from "../../../risc-pvm/interpreter/instructions/opcodes";
 import { runBlob } from "../../../risc-pvm/interpreter/runBlob";
 import { ExitReasonType } from "../../../risc-pvm/interpreter/types";
-import { ACTIVATION_FEE, HASH_BYTES } from "../../../risc-pvm/interpreter/host/consts";
-import { nextIdInRing } from "../../../risc-pvm/interpreter/host/helpers";
+import { HASH_BYTES, RING_START, RING_SPAN, RING_ADVANCE } from "../../../risc-pvm/interpreter/host/consts";
+import { advanceAllocator, checkAlloc } from "../../../risc-pvm/interpreter/host/helpers";
 import { AccEnv } from "../../../risc-pvm/interpreter/host/types";
 
 const HEAP = 0x18000;
@@ -34,22 +34,25 @@ const mkBlob = (code: Uint8Array) =>
     bitmaskBits: bitmask,
   });
 
-describe("ring allocator – nextIdInRing()", () => {
-  it("advances by the ring step and wraps into the valid band", () => {
-    const A = 1 << 8;      // 2^8
-    const B = 1 << 9;      // 2^9
-    const MOD = (2 ** 32) - (1 << 9); // 2^32 - 2^9
+describe("ring allocator – advanceAllocator()", () => {
+  it("advances by RING_ADVANCE (42) and wraps into the valid band", () => {
+    // Simple advance from RING_START
+    const start = RING_START;
+    const next = advanceAllocator(start);
+    expect(next).toBe(RING_START + RING_ADVANCE);
 
-    expect(nextIdInRing(BigInt(A))).toBe(BigInt(A + B));
-
-    const nearEnd = A + (MOD - 10);
-    const wrapped = nextIdInRing(BigInt(nearEnd));
-    expect(wrapped).toBe(BigInt((A +(B - 10))));
+    // Near end of ring: should wrap around
+    const nearEnd = RING_START + RING_SPAN - 10n;
+    const wrapped = advanceAllocator(nearEnd);
+    // (nearEnd - RING_START + 42) mod RING_SPAN + RING_START
+    // = (RING_SPAN - 10 + 42) mod RING_SPAN + RING_START
+    // = 32 + RING_START
+    expect(wrapped).toBe(RING_START + 32n);
   });
 });
 
-describe("ΩN new handler – uses ring allocator and skips taken ids", () => {
-  it("picks allocator index, skips occupied id, returns next free id", () => {
+describe("ΩN new handler – uses ring allocator", () => {
+  it("allocates at current index and advances cursor past occupied slot", () => {
     const code = mkCode();
     const blob = mkBlob(code);
 
@@ -64,7 +67,7 @@ describe("ΩN new handler – uses ring allocator and skips taken ids", () => {
       preimages: new Map<string, Uint8Array>(),
       lookupStorage: new Map<string, Uint8Array>(),
       rootCodeHash: 0n,
-      balance: ACTIVATION_FEE * 10n,
+      balance: 1_000_000n, // well above 2·at so the new-account debit clears the GP ΩN CASH gate
       gasAccumulate: 0n,
       gasOnTransfer: 0n,
       cores: new Uint8Array(0),
@@ -77,28 +80,30 @@ describe("ΩN new handler – uses ring allocator and skips taken ids", () => {
     const env = makeHostEnv();
     env.putService(senderId, senderAcct as any);
 
+    // Set allocator index to RING_START (a free slot)
     env.acc = {
       allocator: {
-        index: 1n << 8n,
-        env: { deltas: new Map(), deleted: new Set() } as AccEnv
+        index: RING_START,
+        env: { deltas: new Map(), deleted: new Set(), currentServiceId: senderId } as AccEnv
       },
       session: {}
     };
 
-    const candidate1 = nextIdInRing(BigInt(env.acc.allocator.index));
-    env.putService(BigInt(candidate1), { ...senderAcct, balance: 0n } as any);
+    // Put a service at the advanced position so checkAlloc has to skip it
+    const advancedPos = advanceAllocator(RING_START);
+    env.putService(advancedPos, { ...senderAcct, balance: 0n } as any);
 
-    const st = runBlob(blob, GAS, { env, memInit: mem });
+    const st = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
-    const candidate2 = nextIdInRing(BigInt(candidate1));
-
-    expect(st.registers[7]).toBe(candidate2);
-    expect(env.acc.allocator.env.deltas.has(candidate2)).toBe(true);
-    expect(env.acc.allocator.index).toBe(candidate2);
+    // Handler allocates at current index (RING_START)
+    expect(st.registers[7]).toBe(RING_START);
+    expect(env.acc.allocator.env.deltas.has(RING_START)).toBe(true);
+    // After allocation, cursor advances past the occupied advancedPos
+    expect(env.acc.allocator.index).toBe(advancedPos + 1n);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
-  it("returns first candidate when it is free", () => {
+  it("returns current index when it is free and advances cursor", () => {
     const code = mkCode();
     const blob = mkBlob(code);
 
@@ -113,7 +118,7 @@ describe("ΩN new handler – uses ring allocator and skips taken ids", () => {
       preimages: new Map<string, Uint8Array>(),
       lookupStorage: new Map<string, Uint8Array>(),
       rootCodeHash: 0n,
-      balance: ACTIVATION_FEE * 10n,
+      balance: 1_000_000n, // well above 2·at so the new-account debit clears the GP ΩN CASH gate
       gasAccumulate: 0n,
       gasOnTransfer: 0n,
       cores: new Uint8Array(0),
@@ -126,20 +131,20 @@ describe("ΩN new handler – uses ring allocator and skips taken ids", () => {
     const env = makeHostEnv();
     env.putService(senderId, senderAcct as any);
 
+    // Set allocator index to RING_START
     env.acc = {
-      allocator: { index: 1n << 8n,  env: { deltas: new Map(), deleted: new Set() } as AccEnv
-       },
+      allocator: { index: RING_START, env: { deltas: new Map(), deleted: new Set(), currentServiceId: senderId } as AccEnv },
       session: {}
     };
 
-    const candidate1 = nextIdInRing(BigInt(env.acc.allocator.index));
+    const st = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
-    const st = runBlob(blob, GAS, { env, memInit: mem });
-
-    expect(st.registers[7]).toBe(candidate1);
-    
-    expect(env.acc.allocator.env.deltas.has(candidate1)).toBe(true);
-    expect(env.acc.allocator.index).toBe(candidate1);
+    // Handler allocates at current index (RING_START)
+    expect(st.registers[7]).toBe(RING_START);
+    expect(env.acc.allocator.env.deltas.has(RING_START)).toBe(true);
+    // Cursor advances to checkAlloc(advanceAllocator(RING_START))
+    const expectedNext = advanceAllocator(RING_START); // free slot, so checkAlloc returns it directly
+    expect(env.acc.allocator.index).toBe(expectedNext);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 });

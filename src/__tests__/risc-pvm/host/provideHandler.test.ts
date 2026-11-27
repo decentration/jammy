@@ -44,7 +44,7 @@ describe("ΩP provide handler", () => {
 
     const mem  = new Uint8Array(1<<20); mem.set(I, HEAP);
 
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
     // check accumulator provides list
@@ -66,7 +66,7 @@ describe("ΩP provide handler", () => {
     // env.putService(XS_ID, mkService(0n, 0n));
     const code = prog(NONE, BAD, z);
     const bitmask = makeOpcodeBitmask(code, [0, 10, 16, 22, 24, 26]);
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
 
     // nothing recorded
@@ -87,7 +87,7 @@ describe("ΩP provide handler", () => {
     const bitmask = makeOpcodeBitmask(code, [0, 10, 16, 22, 24, 26]);
 
     const mem = new Uint8Array(1<<20); mem.set(I, HEAP);
-    const st  = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(WHO);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -111,7 +111,7 @@ describe("ΩP provide handler", () => {
 
 
     const mem = new Uint8Array(1<<20); mem.set(I, HEAP);
-    const st  = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(HUH);
     expect(env.acc.allocator.provides?.length ?? 0).toBe(0);
@@ -136,11 +136,11 @@ describe("ΩP provide handler", () => {
     const bitmask = makeOpcodeBitmask(code, [0, 10, 16, 22, 24, 26]);
 
     // first provide -> OK
-    const st1 = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st1 = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st1.registers[7]).toBe(OK);
 
     // second provide same (s,i) in same block -> HUH
-    const st2 = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st2 = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st2.registers[7]).toBe(HUH);
 
     // only one entry recorded

@@ -15,8 +15,8 @@ const WILDCARD = (1n << 64n) - 1n; // which is 0xFFFF_FFFF_FFFF_FFFFn
 const prog = Uint8Array.of(
   Opcodes.load_imm_64, 7, ...toLE(WILDCARD, 8),
   Opcodes.load_imm, 8, DEST & 0xFF, (DEST >> 8) & 0xFF, (DEST >> 16) & 0xFF, (DEST >> 24) & 0xFF,
-  Opcodes.load_imm, 11, 0, 0, 0, 0, // r11, 0  (f = 0)
-  Opcodes.load_imm, 12, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0, // r12 INFO_BYTES (l = vLength)
+  Opcodes.load_imm, 9, 0, 0, 0, 0, // r9 = f = 0 (v0.7.2: offset in r9 instead of r11)
+  Opcodes.load_imm, 10, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0, // r10 = l = INFO_BYTES (v0.7.2: length in r10 instead of r12)
   Opcodes.ecalli, 5,
   Opcodes.trap
 );
@@ -26,8 +26,8 @@ function progExplicit(id: bigint): Uint8Array {
   return Uint8Array.of(
     Opcodes.load_imm_64, 7, ...toLE(id, 8),
     Opcodes.load_imm, 8, DEST & 0xFF, (DEST >> 8) & 0xFF, (DEST >> 16) & 0xFF, (DEST >> 24) & 0xFF,
-    Opcodes.load_imm, 11, 0, 0, 0, 0,
-    Opcodes.load_imm, 12, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0,
+    Opcodes.load_imm, 9, 0, 0, 0, 0,
+    Opcodes.load_imm, 10, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0,
     Opcodes.ecalli, 5,
     Opcodes.trap
   );
@@ -144,7 +144,7 @@ describe("ΩI info handler with newer encodeInfoHelper", () => {
 
 describe("ΩI info handler v0.7.2 (GP #480)", () => {
 
-  it("sets r9=f and r10=l after successful write", () => {
+  it("returns r7=vLength after successful write", () => {
     const cur = 0xdead_beefn;
     const env = makeHostEnv({
       accounts: new Map([[cur, sa]]),
@@ -154,19 +154,17 @@ describe("ΩI info handler v0.7.2 (GP #480)", () => {
     env.encodeInfo = encodeInfoHelper;
     const st = runBlob(blob, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
 
-    // v0.7.2: r9 = f (clamped offset), r10 = l (clamped length)
+    // v0.7.2: only r7 is set to vLength
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES)); // vLength
-    expect(st.registers[9]).toBe(0n);                 // f = 0 (no offset requested)
-    expect(st.registers[10]).toBe(BigInt(INFO_BYTES)); // l = INFO_BYTES (full write)
   });
 
-  it("clamps f and l when exceeding vLength", () => {
-    // Test with f > vLength case
+  it("clamps f and l when exceeding vLength — still returns r7=vLength", () => {
+    // Test with f > vLength case: r9=200 (greater than INFO_BYTES=96)
     const progWithOffset = Uint8Array.of(
       Opcodes.load_imm_64, 7, ...toLE(WILDCARD, 8),
       Opcodes.load_imm, 8, DEST & 0xFF, (DEST >> 8) & 0xFF, (DEST >> 16) & 0xFF, (DEST >> 24) & 0xFF,
-      Opcodes.load_imm, 11, 200, 0, 0, 0, // f = 200 (greater than INFO_BYTES=80)
-      Opcodes.load_imm, 12, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0,
+      Opcodes.load_imm, 9, 200, 0, 0, 0, // r9 = f = 200 (greater than INFO_BYTES)
+      Opcodes.load_imm, 10, INFO_BYTES & 0xFF, (INFO_BYTES >> 8) & 0xFF, 0, 0,
       Opcodes.ecalli, 5,
       Opcodes.trap
     );
@@ -185,9 +183,8 @@ describe("ΩI info handler v0.7.2 (GP #480)", () => {
     env.encodeInfo = encodeInfoHelper;
     const st = runBlob(blobOffset, 100n, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
 
-    // f clamped to vLength (80), l clamped to 0 since f >= vLength
+    // f clamped to vLength, l clamped to 0 since f >= vLength
+    // v0.7.2: only r7 is set to vLength
     expect(st.registers[7]).toBe(BigInt(INFO_BYTES)); // vLength unchanged
-    expect(st.registers[9]).toBe(BigInt(INFO_BYTES)); // f clamped to 80
-    expect(st.registers[10]).toBe(0n);                // l = 0 (nothing to write)
   });
 });

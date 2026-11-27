@@ -29,7 +29,7 @@ describe("ΩX expunge handler", () => {
 
 	it("happy‑path deletes entry & returns prev‑i", () => {
 		const env = makeHostEnv({ machines:new Map([[0,dummyEntry]]) });
-		const st  = runBlob(makeBlob(code(0)), GAS, { env, memInit:new Uint8Array(1<<20) });
+		const st  = runBlob(makeBlob(code(0)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
 
 		expect(st.registers[7]).toBe(42n);    // previous i
 		expect(env.machineTable.has(0)).toBe(false);  // removed
@@ -37,7 +37,7 @@ describe("ΩX expunge handler", () => {
 
 	it("unknown id -> WHO, table intact", () => {
 		const env = makeHostEnv();
-		const st  = runBlob(makeBlob(code(5)), GAS, { env, memInit:new Uint8Array(1<<20) });
+		const st  = runBlob(makeBlob(code(5)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
 		expect(st.registers[7]).toBe(WHO);
 	});
 });

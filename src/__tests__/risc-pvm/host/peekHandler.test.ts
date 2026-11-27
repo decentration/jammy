@@ -60,7 +60,7 @@ describe("ΩP peek handler", () => {
     const blob = makeBlob(code);
 
     const mem = new Uint8Array(1<<20);
-    const st  = runBlob(blob, GAS, { env, memInit: mem });
+    const st  = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: DEST + 0x1000 });
 
     expect(st.registers[7]).toBe(OK);
     expect(st.memory.slice(DEST, DEST+4)).toEqual(Uint8Array.of(3,4,5,6));
@@ -70,7 +70,7 @@ describe("ΩP peek handler", () => {
   it("unknown machine -> r7 = WHO", () => {
     const env  = makeHostEnv();
     const blob = makeBlob(outerCodePeek(123, DEST, 0, 1));
-    const st   = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st   = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
 
     expect(st.registers[7]).toBe(WHO);
   });
@@ -78,7 +78,7 @@ describe("ΩP peek handler", () => {
   it("inner OOB -> r7 = OOB", () => {
     const env  = makeHostEnv({ machines: new Map([[0, machine0]]) });
     const blob = makeBlob(outerCodePeek(0, DEST, 14, 4));   // 14+4 > 16
-    const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20) });
+    const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
 
     expect(st.registers[7]).toBe(OOB);
   });
@@ -86,7 +86,7 @@ describe("ΩP peek handler", () => {
   it("outer dest unmapped -> Panic", () => {
     const env  = makeHostEnv({ machines: new Map([[0, machine0]]) });
     const blob = makeBlob(outerCodePeek(0, BAD_ADDR, 0, 4));
-    const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20) });
+    const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });

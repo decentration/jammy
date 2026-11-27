@@ -40,7 +40,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic); 
     expect(st.registers[7]).toBe(NONE);  // first insert: no previous
   });
@@ -58,7 +58,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,10,16,22,28,34,40,42]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(BigInt(VALUE_A.length));
     expect(st.memory.slice(OUT, OUT + VALUE_A.length)).toEqual(VALUE_A);
@@ -78,7 +78,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(BigInt(VALUE_A.length)); // return previous length
   });
@@ -100,7 +100,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,10,16,22,28,34,40,42]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(BigInt(VALUE_B.length));
     expect(st.memory.slice(OUT, OUT + l)).toEqual(expected);
@@ -118,7 +118,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const maskDel = makeOpcodeBitmask(progDel, [0,6,12,18,24,26]);
 
-    const stDel = runBlob(makeBlob(progDel, maskDel), GAS, { env, memInit: mem });
+    const stDel = runBlob(makeBlob(progDel, maskDel), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(stDel.exit?.type).toBe(ExitReasonType.Panic);
     expect(stDel.registers[7]).toBe(BigInt(VALUE_B.length)); // previous length returned
 
@@ -135,7 +135,7 @@ describe("Storage lifecycle: ΩW -> ΩR -> ΩW(delete) -> ΩR", () => {
     );
     const maskReadAfter = makeOpcodeBitmask(progReadAfter, [0,10,16,22,28,34,40,42]);
 
-    const stAfter = runBlob(makeBlob(progReadAfter, maskReadAfter), GAS, { env, memInit: mem });
+    const stAfter = runBlob(makeBlob(progReadAfter, maskReadAfter), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(stAfter.exit?.type).toBe(ExitReasonType.Panic);
     expect(stAfter.registers[7]).toBe(NONE);
   });
@@ -162,7 +162,7 @@ describe("Storage edge-cases", () => {
       );
       const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
     
-      const st = runBlob(makeBlob(prog, mask), 200n, { env, memInit: mem });
+      const st = runBlob(makeBlob(prog, mask), 200n, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
       expect(st.registers[7]).toBe(WHO);
   });
       

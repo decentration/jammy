@@ -13,11 +13,11 @@ const XS_ID = 0x9999_9999_9999n;
 
 function makeCode(): Uint8Array {
   return Uint8Array.of(
-    Opcodes.load_imm_64, 7, 0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, // r7  service index
+    Opcodes.load_imm_64, 7, 0xff,0xff,0xff,0xff,0xff,0xff,0xff,0xff, // r7  service index (WILDCARD)
     Opcodes.load_imm, 8, HASH_ADDR&255, HASH_ADDR>>8&255, HASH_ADDR>>16&255, HASH_ADDR>>24&255, // r8  hash address
     Opcodes.load_imm, 9, DEST_ADDR&255, DEST_ADDR>>8&255, DEST_ADDR>>16&255, DEST_ADDR>>24&255, // r9  destination address
-    Opcodes.load_imm,10, 0,0,0,0,      // r10 f‑off (not used)
-    Opcodes.load_imm,11, 0,0,0,0,     // r11 len 0 -> to end
+    Opcodes.load_imm,10, 0,0,0,0,      // r10 f‑off = 0
+    Opcodes.load_imm,11, 0xff,0xff,0,0, // r11 len = 65535 (large enough to copy entire preimage)
     Opcodes.ecalli, 2,   // ΩL
     Opcodes.trap
   );
@@ -36,13 +36,15 @@ describe("ΩL lookup handler", () => {
     const mem   = new Uint8Array(1<<20);
     mem.set(HASH, HASH_ADDR);
 
-    const imgs = new Map<string, Uint8Array>().set(Buffer.from(HASH).toString("hex"), VALUE);
-    const env   = makeHostEnv({now: 0n, initAcc: makeAcc(XS_ID), preImage: imgs});
+    const env   = makeHostEnv({now: 0n, initAcc: makeAcc(XS_ID)});
 
-    // Make xs exist so getMergedXs(env) is truthy.
-    env.putService(XS_ID, mkService(0n, 0n));
+    // GP ΩL: a WILD (own-service) lookup resolves against the service's OWN a_p, so seed the
+    // preimage into XS_ID's preimage dictionary — not a global cross-service map.
+    env.putService(XS_ID, mkService(0n, 0n, 0n, {
+      preimages: new Map<string, Uint8Array>().set(Buffer.from(HASH).toString("hex"), VALUE),
+    }));
 
-    const st = runBlob(blob(), 100n, { env, memInit: mem });
+    const st = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false });
 
     expect(st.registers[7]).toBe(BigInt(VALUE.length));
     expect(st.memory.slice(DEST_ADDR, DEST_ADDR+VALUE.length)).toEqual(VALUE);
@@ -54,7 +56,7 @@ describe("ΩL lookup handler", () => {
     mem.set(new Uint8Array(32).fill(1), HASH_ADDR);
 
     const env = makeHostEnv();
-    const st  = runBlob(blob(), 100n, { env, memInit: mem });
+    const st  = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false });
 
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -63,7 +65,7 @@ describe("ΩL lookup handler", () => {
   it("hash bytes unmapped -> Panic", () => {
     const mem = new Uint8Array(1<<20);  // HASH_ADDR empty
     const env = makeHostEnv();
-    const st  = runBlob(blob(), 100n, { env, memInit: mem });
+    const st  = runBlob(blob(), 100n, { env, memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
@@ -74,7 +76,7 @@ describe("ΩL lookup handler", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(new Uint8Array(32).fill(1), HASH_ADDR);
 
-    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem });
+    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
 
     expect(st.registers[7]).toBe(NONE);
   });
@@ -89,7 +91,7 @@ describe("ΩL lookup handler", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(new Uint8Array(32).fill(2), HASH_ADDR);
 
-    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem });
+    const st = runBlob(blob(bad), 100n, { env: makeHostEnv(), memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });

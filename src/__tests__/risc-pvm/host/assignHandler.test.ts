@@ -9,7 +9,7 @@ import { ExitReasonType } from "../../../risc-pvm/interpreter/types";
 import { makeOpcodeBitmask } from "./helpers";
 
 const HEAP = 0x18000;
-const GAS  = 100;
+const GAS  = 100n;
 
 function makeCode(idx = 0, o = HEAP, a: bigint = 0x1111n) {
   return Uint8Array.of(
@@ -62,9 +62,9 @@ function makeBlob(code: Uint8Array): Uint8Array {
 describe("ΩA assign handler", () => {
   it("happy‑path -> OK", () => {
 
-    const idx = 2;        // core index
+    const idx = 0;        // core index (must be < C, which is 2 for tiny)
     const o = HEAP;       // pointer to q
-    const a = 0x2222n;    // target owner id (must exist)
+    const a = 0x2222n;    // target owner id (< 2^32, need not exist — WHO is a range check now)
     const currentServiceId = 0xAAAAn;  // xs
 
     // prepaer memory
@@ -74,16 +74,20 @@ describe("ΩA assign handler", () => {
 
     const env = makeHostEnv({
       accounts: new Map<bigint, ServiceAccount>([
-        [a, makeService()],   // target owner exists
-       
+        [a, makeService()],   // target owner exists (incidental — not required for OK)
+
       ]),
       initAcc: makeAcc(currentServiceId),
     });
-    const st  = runBlob(makeBlob(makeCode(idx, o, a)), GAS, { env, memInit: mem });
+    // GP: caller must hold the per-core assigner privilege χA[c] = (xe.a)[c] to pass HUH.
+    // makeHostEnv's hydration doesn't thread assignersByCore through initAcc, so seed it
+    // directly on the constructed env (same pattern used for assignServiceAccount below).
+    (env.acc.allocator.env as AccEnv).assignersByCore = [currentServiceId];
+    const st  = runBlob(makeBlob(makeCode(idx, o, a)), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
 
     expect(st.registers[7]).toBe(OK);
-   
+
     const xe = env.acc.allocator.env as AccEnv;
     expect(xe.assignServiceAccount?.get(idx)).toBe(a);
     expect(xe.assignCore?.get(idx)).toEqual(qBytes);
@@ -105,7 +109,7 @@ describe("ΩA assign handler", () => {
       initAcc: makeAcc(currentServiceId),
     });
 
-    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(CORE);
     const xe = env.acc.allocator.env as AccEnv;
@@ -113,9 +117,13 @@ describe("ΩA assign handler", () => {
     expect(xe.assignCore?.has(c)).toBeFalsy();
   });
 
-  it("unreadable q -> Panic", () => {
+  it("code-segment read succeeds (low address is now readable)", () => {
+    // With page fault propagation and code segment readability,
+    // low addresses like 0x20 are now readable. The handler proceeds
+    // to the logic checks. Seed the assigner privilege so the gate chain
+    // (CORE -> HUH -> WHO) resolves to OK, proving the read succeeded.
     const c = 0;
-    const BAD = 0x000020;  // low unmapped page -> immediate Panic on write/read
+    const LOW = 0x000020;
     const a = 0x4444n;
     const currentServiceId = 0xCCCCn;
 
@@ -123,12 +131,13 @@ describe("ΩA assign handler", () => {
       accounts: new Map<bigint, ServiceAccount>([[a, makeService()], [currentServiceId, makeService()]]),
       initAcc: makeAcc(currentServiceId),
     });
+    (env.acc.allocator.env as AccEnv).assignersByCore = [currentServiceId];
 
-    const st = runBlob(makeBlob(makeCode(c, BAD, a)), GAS, { env, memInit: new Uint8Array(1 << 20) });
-    expect(st.exit?.type).toBe(ExitReasonType.Panic);
-    const xe = env.acc.allocator.env as AccEnv;
-    expect(xe.assignServiceAccount?.has(c)).toBeFalsy();
-    expect(xe.assignCore?.has(c)).toBeFalsy();
+    const st = runBlob(makeBlob(makeCode(c, LOW, a)), GAS, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
+    // Code segment is readable, so readBytes succeeds.
+    // Handler proceeds to check core index and account — should return OK.
+    expect(st.exit?.type).toBe(ExitReasonType.Panic); // trap
+    expect(st.registers[7]).toBe(OK);
   });
 
 
@@ -151,11 +160,12 @@ describe("ΩA assign handler", () => {
       initAcc: makeAcc(currentServiceId),
     });
 
-    // seed prior ownership to someone else
+    // seed prior ownership to someone else — assignServiceAccount (a same-session
+    // reassignment) takes priority over the base assignersByCore privilege.
     (env.acc.allocator.env as AccEnv).assignServiceAccount = new Map<number, bigint>([[c, ownerOld]]);
     (env.acc.allocator.env as AccEnv).assignCore = new Map<number, Uint8Array>();
 
-    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(HUH);
     // should remain unchanged
@@ -164,25 +174,52 @@ describe("ΩA assign handler", () => {
     expect(xe.assignCore!.has(c)).toBe(false);
   });
 
-  it("WHO when target service id `a` is unknown", () => {
+  it("HUH when caller is not the core's assigner privilege (χA[c])", () => {
     const c = 0;
     const o = HEAP;
-    const a = 0x9999n; // not present in env accounts
+    const a = 0x6666n;
+    const currentServiceId = 0xFACEn;   // caller — does NOT hold χA[c]
+    const assignerPriv = 0x7777n;       // the actual privileged assigner for core c
+
+    const mem = new Uint8Array(1 << 20);
+    mem.set(new Uint8Array(CORES_SIZE).fill(0x33), HEAP);
+
+    const env = makeHostEnv({
+      accounts: new Map<bigint, ServiceAccount>([[a, makeService()], [currentServiceId, makeService()]]),
+      initAcc: makeAcc(currentServiceId),
+    });
+    // no assignServiceAccount override; base privilege belongs to someone else -> HUH
+    (env.acc.allocator.env as AccEnv).assignersByCore = [assignerPriv];
+
+    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
+
+    expect(st.registers[7]).toBe(HUH);
+    const xe = env.acc.allocator.env as AccEnv;
+    expect(xe.assignServiceAccount?.has(c)).toBeFalsy();
+    expect(xe.assignCore?.has(c)).toBeFalsy();
+  });
+
+  it("WHO when target service id `a` is ≥ 2^32 (out of NS range)", () => {
+    const c = 0;
+    const o = HEAP;
+    const a = 2n ** 32n; // out of range NS ≡ N_2^32 -> WHO, regardless of existence
     const currentServiceId = 0xFEEDn;
 
     const mem = new Uint8Array(1 << 20);
     mem.set(new Uint8Array(CORES_SIZE).fill(0x22), HEAP);
 
     const env = makeHostEnv({
-      accounts: new Map<bigint, ServiceAccount>([[currentServiceId, makeService()]]), // only xs exists
+      accounts: new Map<bigint, ServiceAccount>([[currentServiceId, makeService()]]),
       initAcc: makeAcc(currentServiceId),
     });
+    // caller holds the assigner privilege, so the WHO check is actually reached
+    (env.acc.allocator.env as AccEnv).assignersByCore = [currentServiceId];
 
-    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(makeCode(c, o, a)), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(WHO);
     const xe = env.acc.allocator.env as AccEnv;
     expect(xe.assignServiceAccount?.has(c)).toBeFalsy();
     expect(xe.assignCore?.has(c)).toBeFalsy();
   });
-}); 
+});

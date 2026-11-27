@@ -65,7 +65,7 @@ describe("ΩK invoke handler", () => {
     mem.set(new Uint8Array(112).fill(9), HEAP);
 
     const env = mkEnv();
-    const st  = runBlob(makeBlob(code(0,HEAP)), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code(0,HEAP)), GAS, { env, memInit: mem, strictVm: false, heapPointer: HEAP + 0x10000 });
 
     expect(st.registers[7]).toBe(HALT);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -73,14 +73,14 @@ describe("ΩK invoke handler", () => {
 
   it("unknown machine id -> WHO", () => {
     const env = makeHostEnv();
-    const st  = runBlob(makeBlob(code(9,HEAP)), GAS, { env, memInit:new Uint8Array(1<<20) });
+    const st  = runBlob(makeBlob(code(9,HEAP)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false, heapPointer: HEAP + 0x10000 });
     
     expect(st.registers[7]).toBe(WHO);
   });
 
   it("unmapped call‑blob -> Panic", () => {
     const env = makeHostEnv({ machines:new Map([[0,dummyEntry]]) });
-    const st  = runBlob(makeBlob(code(0,HEAP)), GAS, { env, memInit:new Uint8Array(1<<20) });
+    const st  = runBlob(makeBlob(code(0,HEAP)), GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false, heapPointer: HEAP + 0x10000 });
     
     expect(st.registers[7]).toBe(0n);   // unchanged
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -93,7 +93,7 @@ describe("ΩK invoke handler", () => {
 
     const hostId = 99n;
     const env = mkEnv({ exit: ExitReasonType.HostCall, hostId, nextIc: 123 });
-    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem, strictVm: false, heapPointer: HEAP + 0x10000 });
 
     expect(st.registers[7]).toBe(HOST);
     expect(st.registers[8]).toBe(hostId);
@@ -107,7 +107,7 @@ describe("ΩK invoke handler", () => {
 
     const faultPage = 0x1234n; // 
     const env = mkEnv({ exit: ExitReasonType.PageFault, faultPage, nextIc: 321 });
-    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem, strictVm: false, heapPointer: HEAP + 0x10000 });
 
     expect(st.registers[7]).toBe(FAULT);
     expect(st.registers[8]).toBe(faultPage);
@@ -120,7 +120,7 @@ describe("ΩK invoke handler", () => {
     mem.set(new Uint8Array(112).fill(7), HEAP);
 
     const env = mkEnv({ exit: ExitReasonType.OutOfGas });
-    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem, strictVm: false, heapPointer: HEAP + 0x10000 });
 
     expect(st.registers[7]).toBe(OOG);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -139,7 +139,7 @@ describe("ΩK invoke handler", () => {
       gasRemaining,
       regs: regsOut,
     });
-    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(code(0, HEAP)), GAS, { env, memInit: mem, strictVm: false, heapPointer: HEAP + 0x10000 });
 
     const blob = st.memory.slice(HEAP, HEAP + 112);
 

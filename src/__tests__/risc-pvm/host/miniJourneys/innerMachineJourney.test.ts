@@ -5,7 +5,7 @@ import { runBlob } from "../../../../risc-pvm/interpreter/runBlob";
 import { ExitReasonType } from "../../../../risc-pvm/interpreter/types";
 import { OK, OOB, HUH, ZP, WHO } from "../../../../risc-pvm/interpreter/host/consts";
 
-const GAS      = 200;
+const GAS      = 200n;
 const HEAP     = 0x18000;               // safe mapped area
 const SRC      = HEAP + 0x100;          // outer source bytes
 const DST      = HEAP + 0x200;          // outer dest bytes
@@ -62,7 +62,7 @@ describe("inner memory journey: ΩZ -> ΩO -> ΩP", () => {
         0b0100_0001,0b0001_0000, 0b0001_0100,
         0b0000_0100,0b0100_0001, 0b0101_0000);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
     // last hostcall peek sets r7=OK
     expect(st.registers[7]).toBe(OK);
@@ -84,7 +84,7 @@ describe("inner memory journey: ΩZ -> ΩO -> ΩP", () => {
     const innerOff = PAGE * ZP; // but we never allocated
 
     const mask = Uint8Array.of( 0b0100_0001,0b0001_0000,0b0000_0100, 0b0000_0101);
-    const st = runBlob(makeBlob(withTrap(makeCode(N, SRC, innerOff, 4, 10), ), mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(withTrap(makeCode(N, SRC, innerOff, 4, 10), ), mask), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
     expect(st.registers[7]).toBe(OOB);  // inner not writable
   });
@@ -95,7 +95,7 @@ describe("inner memory journey: ΩZ -> ΩO -> ΩP", () => {
     });
     const mask = Uint8Array.of( 0b0100_0001,0b0001_0000,0b0000_0100, 0b0000_0101);
 
-    const st = runBlob(makeBlob(withTrap(makeCode(N, PAGE, 1, R_UP_R, 11)), mask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(makeBlob(withTrap(makeCode(N, PAGE, 1, R_UP_R, 11)), mask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false, heapPointer: 0x20000 });
 
     expect(st.registers[7]).toBe(HUH);
   });
@@ -119,14 +119,14 @@ describe("inner memory journey: ΩZ -> ΩO -> ΩP", () => {
         0b0100_0001,0b0001_0000, 0b0001_0100,
         0b0000_0100,0b0100_0001, 0b0101_0000);
 
-    const st1 = runBlob(makeBlob(prog1, mask1), GAS, { env, memInit: mem });
+    const st1 = runBlob(makeBlob(prog1, mask1), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(st1.registers[7]).toBe(OOB); // write requires W
 
     const mask2 = Uint8Array.of( 0b0100_0001,0b0001_0000,0b0000_0100, 0b0000_0101);
 
     // but Peek read should work (R pages are readable)
     const prog2 = withTrap(makeCode(N, DST, innerOff, 4, 9));
-    const st2 = runBlob(makeBlob(prog2, mask2), GAS, { env, memInit: mem });
+    const st2 = runBlob(makeBlob(prog2, mask2), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(st2.registers[7]).toBe(OK);
   });
 });
@@ -167,7 +167,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
         const mask3 = Uint8Array.of(0b0100_0001,0b0001_0000,0b0001_0100);
         const code3 = makeCodeLoad3(HEAP, innerBlob.length, 0, 8); // r7=po, r8=pz, r9=i0; ΩM=8
         const blob3 = makeBlob(code3, mask3);
-        const st   = runBlob(blob3, GAS, { env, memInit: mem });
+        const st   = runBlob(blob3, GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
         expect(st.exit?.type).toBe(ExitReasonType.Panic); // due to trap
         // r7 now holds machine id "n"
@@ -188,7 +188,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
 
 
         const blob = makeBlob(code, mask4);
-        const st   = runBlob(blob, GAS, { env, memInit: mem });
+        const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
         expect(st.registers[7]).toBe(OK);
         expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -204,7 +204,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
 
 
         const blob = makeBlob(code, mask4);
-        const st   = runBlob(blob, GAS, { env, memInit: mem });
+        const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
         expect(st.registers[7]).toBe(OK);
         expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -219,7 +219,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
 
 
         const blob = makeBlob(code, mask4);
-        const st   = runBlob(blob, GAS, { env, memInit: mem });
+        const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
         expect(st.registers[7]).toBe(OK);
         expect(st.memory.slice(DST, DST+4)).toEqual(Uint8Array.of(9,9,9,9));
@@ -229,7 +229,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
       // --- step 5: ΩX: expunge
       {
         const mask3 = Uint8Array.of(0b0100_0001,0b0001_0000,0b0001_0100); // 12 bytes
-        const st = runBlob(makeBlob(makeCodeLoad3(n, 0, 0, 13), mask3), GAS, { env, memInit: mem }); // ΩX=13
+        const st = runBlob(makeBlob(makeCodeLoad3(n, 0, 0, 13), mask3), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 }); // ΩX=13
         // r7 now holds the deleted machine's last i (implementation dependent), but just ensure no error:
         expect(st.exit?.type).toBe(ExitReasonType.Panic);
       }
@@ -237,7 +237,7 @@ describe("Inner-machine journey: ΩM machine -> ΩZ pages -> ΩO poke -> ΩP pee
       {
         const mask4 = Uint8Array.of( 0b0100_0001,0b0001_0000,0b0000_0100, 0b0000_0101);
         const code = withTrap(Uint8Array.of(...makeCode(n, DST, innerOff, 4, 9))); // ΩP=9
-        const stP2 = runBlob(makeBlob(code, mask4), GAS, { env, memInit: mem });
+        const stP2 = runBlob(makeBlob(code, mask4), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
         expect(stP2.registers[7]).toBe(WHO);
       }
       });

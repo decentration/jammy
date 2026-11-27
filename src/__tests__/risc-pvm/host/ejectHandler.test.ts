@@ -27,61 +27,49 @@ const bitmask = Uint8Array.of(0b0000_0001, 0b0000_0100, 0b0000_0101);
 
 
 describe("ΩJ eject handler", () => {
-    it("happy path -> OK (role=2, dc==E32(xs), witness present and y < t-D)", () => {
+    it("happy path -> OK (d.rootCodeHash matches E32(xs), di=2, witness present and y < t-D)", () => {
     const env = makeHostEnv({ accounts: new Map() }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
-  
-    // 32-byte seed in memory
-    const h = new Uint8Array(32).map((_, i) => (i * 7) & 0xff);
-    const codeHash = le32ToBigInt(h);
-  
+
+    // The handler expects d.rootCodeHash = E32(currentServiceId).
+    // For SVC_ID=0, expectedCodeHash is all zeros -> expectedAsBigInt = 0n
+    const expectedRootCodeHash = 0n;
+
     // xs is payer
-    const xs = mkService(SVC_ID, codeHash, 0n);
+    const xs = mkService(SVC_ID, 0n, 0n);
     env.putService(SVC_ID, xs);
-  
-    // d MUST have same code hash as xs for WHO gate to pass
+
+    // d MUST have rootCodeHash matching E32(xs) = 0n
     const dId = 42n;
-    const d = mkService(dId, codeHash, 0n);
+    const d = mkService(dId, expectedRootCodeHash, 5n);
+    // Handler checks d.storageItems === 2 (di != 2 -> HUH)
+    (d as any).storageItems = 2;
+    // Handler derives l = max(81, d.storedOctets) - 81
+    (d as any).storedOctets = 81n; // l = max(81, 81) - 81 = 0
     d.lookupStorage ??= new Map();
     env.putService(dId, d);
     env.acc.allocator.env.deltas.set(dId, d);
 
-  
-    // designation entry: role=2, with an offset l, using 0 for simplicity
-    env.acc.allocator.env.designationEntries = new Map<bigint, DesignationEntry>();
-    env.acc.allocator.env.designationEntries.set(dId, {
-      role: DESIGNATION_ROLE_EJECT,
-      boundCodeHash32: new Uint8Array(32), // not used by handler, provided for completeness
-      witnessBaseOffset: 0,
-      witnessIndex: undefined,
-    });
-  
-    // witness (h,l) is an element of d.l with tuple [x,y]; choose old y so y < t - D 
-    const l = 0;
+    // 32-byte hash in memory
+    const h = new Uint8Array(32).map((_, i) => (i * 7) & 0xff);
+
+    // witness (h,l=0) -> [x,y] in d.ledger; choose old y so y < t - D
     const keyHex = Buffer.from(h).toString("hex");
-    const y = 0n;    // long in past
-    const x = 0n;
-    const tuple = new Uint8Array(16);
-
-    // make the tuple [x,y] LE
-    tuple.set(toLE(x, 8), 0);
-    tuple.set(toLE(y, 8), 8);
-
     const stagedD = env.acc.allocator.env.deltas.get(dId)!;
-    ledgerPut(stagedD, keyHex, 0, mkWitness(0n, 1n));
-  
-    // make now much large so y < now - D holds regardless of D
+    ledgerPut(stagedD, keyHex, 0, mkWitness(0n, 1n)); // y=1, small enough
+
+    // make now large so y < now - D holds
     env.now = () => 10_000_000n;
-  
+
     const bitmask = Uint8Array.of(0b0000_0001, 0b0000_0100, 0b0000_0101);
 
     // program and memory
     const blob = makeBlob(prog(dId, HEAP), bitmask);
-    const mem  = new Uint8Array(1 << 20); 
+    const mem  = new Uint8Array(1 << 20);
     mem.set(h, HEAP);
-  
-    const st = runBlob(blob, GAS, { env, memInit: mem });
-  
+
+    const st = runBlob(blob, GAS, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
+
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(OK);
   });
@@ -102,7 +90,7 @@ describe("ΩJ eject handler", () => {
     if (!xe.designationEntries) xe.designationEntries = new Map<bigint, DesignationEntry>();
 
     const bitmask = Uint8Array.of(0b0000_0001, 0b0000_0100, 0b0000_0101);
-    const st = runBlob(makeBlob(prog(1n, 0x20), bitmask), GAS, { env, memInit: new Uint8Array(BIG_ENOUGH_MEM) },);
+    const st = runBlob(makeBlob(prog(1n, 0x20), bitmask), GAS, { env, heapPointer: 0x19000, memInit: new Uint8Array(BIG_ENOUGH_MEM), strictVm: false },);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
@@ -128,13 +116,13 @@ describe("ΩJ eject handler", () => {
 
     // case 1: d == xs -> WHO
     const mem1 = new Uint8Array(BIG_ENOUGH_MEM); mem1.set(H1, HEAP);
-    const st1 = runBlob(makeBlob(prog(xsId, HEAP), bitmask), GAS, { env, memInit: mem1 });
+    const st1 = runBlob(makeBlob(prog(xsId, HEAP), bitmask), GAS, { env, heapPointer: 0x19000, memInit: mem1, strictVm: false });
     expect(st1.registers[7]).toBe(WHO);
 
     // case 2: entry missing -> WHO
     const dId = 0xBBBn;
     const mem2 = new Uint8Array(BIG_ENOUGH_MEM); mem2.set(H1, HEAP);
-    const st2 = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, memInit: mem2 });
+    const st2 = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, heapPointer: 0x19000, memInit: mem2, strictVm: false });
     expect(st2.registers[7]).toBe(WHO);
 
     // case 3: dc != E32(xs) -> WHO
@@ -144,43 +132,33 @@ describe("ΩJ eject handler", () => {
     (env.acc.allocator.env as any).designationEntries.set(dId, entry);
 
     const mem3 = new Uint8Array(BIG_ENOUGH_MEM); mem3.set(H1, HEAP); // memory has H1, entry has H2 => mismatch
-    const st3 = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, memInit: mem3 });
+    const st3 = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, heapPointer: 0x19000, memInit: mem3, strictVm: false });
     expect(st3.registers[7]).toBe(WHO);
   });
 
 
-  it("HUH when role != 2 or witness (h,l) missing or timestamp too new", () => {
+  it("HUH when di != 2 (storageItems check)", () => {
     const env = makeHostEnv({ accounts: new Map() }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
 
-    // 32-byte witness payload in memory, also used to set the payers code hash
-    const H = new Uint8Array(32).map((_, i) => (i * 7) & 0xff);
-    const codeHash = le32ToBigInt(H);
+    // The handler checks d.storageItems !== 2 -> HUH
+    // Set up d with matching rootCodeHash but wrong storageItems
     const dId = 42n;
-
-    // xs with code-hash = E32(xs) = H
-    const payer = mkService(SVC_ID, codeHash, 0n);
-    env.putService(SVC_ID, payer);
-
-    // d must exist AND have the same code-hash as xs
-    // to pass the WHO guard; we want to fail on the role check instead.
-    const dService = mkService(dId, codeHash, 0n);
-    dService.lookupStorage = new Map(); // leave witness empty so the role check is the first failure
+    const dService = mkService(dId, 0n, 0n); // rootCodeHash=0n matches E32(SVC_ID=0)
+    (dService as any).storageItems = 1; // NOT 2 -> triggers HUH
+    dService.lookupStorage = new Map();
     env.acc.allocator.env.deltas.set(dId, dService);
 
-    // designation entry with a bad role (!= 2) so eject handler returns HUH
-    env.acc.allocator.env.designationEntries = new Map();
-    env.acc.allocator.env.designationEntries.set(dId, {
-      role: 1, // bad role
-      boundCodeHash32: new Uint8Array(32),
-      witnessBaseOffset: 0,
-    });
+    // xs must exist
+    const payer = mkService(SVC_ID, 0n, 0n);
+    env.putService(SVC_ID, payer);
 
-    // init memory with the hash
+    // init memory with a hash
+    const H = new Uint8Array(32).map((_, i) => (i * 7) & 0xff);
     const mem = new Uint8Array(1 << 20);
     mem.set(H, HEAP);
 
-    const st = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(HUH);
@@ -195,39 +173,31 @@ describe("ΩJ eject handler", () => {
   }
 
   it("happy path: stages survivor in deltas and tombstones ejected id; persistent store unchanged", () => {
-    // fixed time so y < t - D (D=19,200) is easy to satisfy
-    const NOW = 100_000n - EJECT_DELAY;
-
     // set up current service (xs) and candidate (d)
-    const xsId = SVC_ID;  // payer/current service
+    const xsId = SVC_ID;  // payer/current service (SVC_ID = 0n)
     const dId  = 42n;     // candidate service to eject
 
     const xsStartBal = 10n;
     const dStartBal  = 7n;
-    const root = 0x1122n;        // same rootCodeHash required by gate
 
-    const xs = mkService(xsId, root, xsStartBal);
-    const d  = mkService(dId, root, dStartBal);
+    // Handler expects d.rootCodeHash = E32(currentServiceId=0) = 0n
+    const xs = mkService(xsId, 0n, xsStartBal);
+    const d  = mkService(dId, 0n, dStartBal);
+    // Handler checks d.storageItems === 2
+    (d as any).storageItems = 2;
+    // Handler derives l = max(81, d.storedOctets) - 81; use 81 -> l=0
+    (d as any).storedOctets = 81n;
 
     const env = makeHostEnv({
-      now: NOW,
+      now: 10_000_000n, // large so y < t - D is satisfied
       accounts: new Map<bigint, ServiceAccount>([
-        [xsId, xs], // commited
-        // d committed is OK, but eject requires it STAGED:
+        [xsId, xs],
         [dId,  d],
       ]),
     });
 
     // Set current service id in the accumulation context
     env.acc.allocator.env.currentServiceId = xsId;
-
-    // designation role comes from the *accumulation env* (xe.designationEntries), not the account
-    env.acc.allocator.env.designationEntries ??= new Map<bigint, DesignationEntry>();
-    env.acc.allocator.env.designationEntries.set(dId, {
-      role: 2,
-      boundCodeHash32: new Uint8Array(32),
-      witnessBaseOffset: 0
-    });
 
     // stage d, candidate must be in (xe).d
     env.acc.allocator.env.deltas.set(dId, d);
@@ -236,13 +206,13 @@ describe("ΩJ eject handler", () => {
     const mem = new Uint8Array(1 << 20);
     mem.set(h, HEAP);
 
-    // Provide witness (h,l) -> [x,y] in d.lookupStorage; l = 0 because coresOffset=81
-    const hKey = Buffer.from(h).toString("hex")
+    // Provide witness (h,l=0) -> [x,y] in d.ledger
+    const hKey = Buffer.from(h).toString("hex");
     const stagedD = env.acc.allocator.env.deltas.get(dId)!;
-    ledgerPut(stagedD, hKey, 0, mkWitness(0n, 1n));
+    ledgerPut(stagedD, hKey, 0, mkWitness(0n, 1n)); // y=1, well below t-D
 
     const blob = makeBlob(prog(dId, HEAP), bitmask);
-    const st = runBlob(blob, GAS, { env, memInit: mem });
+    const st = runBlob(blob, GAS, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(OK);

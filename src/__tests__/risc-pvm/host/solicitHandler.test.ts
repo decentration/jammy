@@ -35,7 +35,7 @@ describe("ΩS solicit handler", () => {
     mem.set(h, HEAP);
 
     const code = prog(HEAP, 7);
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(OK);
@@ -69,7 +69,7 @@ describe("ΩS solicit handler", () => {
     env.acc.allocator.env.currentServiceId = SVC_ID;
 
     const mem = new Uint8Array(1 << 20); mem.set(h, HEAP);
-    const st = runBlob(makeBlob(prog(HEAP, 99), bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog(HEAP, 99), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(OK);
@@ -100,7 +100,7 @@ describe("ΩS solicit handler", () => {
     env.acc.allocator.env.currentServiceId = SVC_ID;
 
     const mem = new Uint8Array(1 << 20); mem.set(h, HEAP);
-    const st = runBlob(makeBlob(prog(HEAP, 5), bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog(HEAP, 5), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(HUH);
@@ -121,7 +121,7 @@ describe("ΩS solicit handler", () => {
     const h = new Uint8Array(HASH_BYTES).fill(1);
     const mem = new Uint8Array(1 << 20); mem.set(h, HEAP);
 
-    const st = runBlob(makeBlob(prog(HEAP, 1), bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog(HEAP, 1), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(FULL);
@@ -136,7 +136,7 @@ describe("ΩS solicit handler", () => {
 
     // use low address within panic zone (helpers readBytes -> panic)
     const BAD = 0x0020;
-    const st = runBlob(makeBlob(prog(BAD, 0), bitmask), GAS, { env, memInit: new Uint8Array(1 << 20) });
+    const st = runBlob(makeBlob(prog(BAD, 0), bitmask), GAS, { env, memInit: new Uint8Array(1 << 20), strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });

@@ -2,11 +2,11 @@ import {  makeHostEnv } from "../../../../risc-pvm/interpreter/host/hostEnvInter
 import { Opcodes } from "../../../../risc-pvm/interpreter/instructions/opcodes";
 import { runBlob } from "../../../../risc-pvm/interpreter/runBlob";
 import { ExitReasonType } from "../../../../risc-pvm/interpreter/types";
-import { WHO, NONE, CASH } from "../../../../risc-pvm/interpreter/host/consts";
+import { WHO, NONE, CASH, RING_START } from "../../../../risc-pvm/interpreter/host/consts";
 import { loadImm, makeBlob, makeOpcodeBitmask, mkService } from "../helpers";
 import { AccumulateX, ServiceAccount } from "../../../../risc-pvm/interpreter/host/types";
 
-const GAS  = 500;
+const GAS  = 500n;
 const HEAP = 0x18000;         // safe mapped outer memory
 const KOFF = HEAP + 0x100;    // key bytes start
 const VOFF = HEAP + 0x200;    // value bytes start
@@ -29,7 +29,7 @@ describe("Journey 1: ΩN -> ΩW -> ΩR -> ΩI", () => {
   const env = makeHostEnv({
     activationFee,
     initAcc: {
-      allocator: { env: { currentServiceId: xs }, index: 0n } as AccumulateX
+      allocator: { env: { currentServiceId: xs }, index: RING_START } as AccumulateX
     }
   });
 
@@ -51,7 +51,7 @@ describe("Journey 1: ΩN -> ΩW -> ΩR -> ΩI", () => {
     );
 
     const maskNew = makeOpcodeBitmask(progNew, [0, 6, 12, 18, 24, 30, 36, 38])
-    const stN = runBlob(makeBlob(progNew, maskNew), GAS, { env, memInit: mem });
+    const stN = runBlob(makeBlob(progNew, maskNew), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(stN.exit?.type).toBe(ExitReasonType.Panic);
 
     const newId = stN.registers[7];
@@ -72,7 +72,7 @@ describe("Journey 1: ΩN -> ΩW -> ΩR -> ΩI", () => {
     );
 
     const maskW = makeOpcodeBitmask(progW, [0, 6, 12, 18, 24, 26])
-    const stW = runBlob(makeBlob(progW, maskW), GAS, { env, memInit: mem });
+    const stW = runBlob(makeBlob(progW, maskW), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(stW.exit?.type).toBe(ExitReasonType.Panic);
     // First put => r7 = NONE (no previous)
     expect(stW.registers[7]).toBe(NONE);
@@ -91,7 +91,7 @@ describe("Journey 1: ΩN -> ΩW -> ΩR -> ΩI", () => {
     );
 
     const maskR = makeOpcodeBitmask(progR, [0, 10, 16, 22, 28, 34, 40, 42])
-    const stR = runBlob(makeBlob(progR, maskR), GAS, { env, memInit: mem });
+    const stR = runBlob(makeBlob(progR, maskR), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
 
     expect(stR.exit?.type).toBe(ExitReasonType.Panic);
     expect(stR.registers[7]).toBe(BigInt(VALUE.length));
@@ -100,20 +100,21 @@ describe("Journey 1: ΩN -> ΩW -> ΩR -> ΩI", () => {
     console.log(">>> read value:", new TextDecoder().decode(stR.memory.slice(OUT, OUT + VALUE.length)));
   });
 
-  it("[Step 4: ΩI/5] tries to info-read with insufficient buffer -> PANIC (r7=needed)", () => {
+  it("[Step 4: ΩI/5] info-read with offset and length -> r7=INFO_BYTES", () => {
     const progI = Uint8Array.of(
       ...[Opcodes.load_imm_64], 7, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, // NONE => xs
       ...loadImm(8,  OUT),          // dest
-      ...loadImm(11, 32),           // f
-      ...loadImm(12, 16),           // l
+      ...loadImm(9, 32),            // r9 = f = 32 (v0.7.2: offset in r9)
+      ...loadImm(10, 16),           // r10 = l = 16 (v0.7.2: length in r10)
       Opcodes.ecalli, 5,            // ΩI
       Opcodes.trap
     );
 
     const maskI = makeOpcodeBitmask(progI, [0, 10, 16, 22, 28, 30])
-    const stI = runBlob(makeBlob(progI, maskI), GAS, { env, memInit: mem });
+    const stI = runBlob(makeBlob(progI, maskI), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(stI.exit?.type).toBe(ExitReasonType.Panic);
-    expect(stI.registers[7]).toBe(80n);
+    // v0.7.2: r7 = |v| = INFO_BYTES = 96
+    expect(stI.registers[7]).toBe(96n);
     expect(stI.memory.slice(OUT, OUT + 16)).not.toEqual(new Uint8Array(16).fill(0)); // looks non-zero
   });
 });
@@ -125,7 +126,7 @@ describe("ΩN/18 threshold gate", () => {
 
     const env = makeHostEnv({
       activationFee,
-      initAcc: { allocator: { env: { currentServiceId: xs }, index: 0n } as AccumulateX }
+      initAcc: { allocator: { env: { currentServiceId: xs }, index: RING_START } as AccumulateX }
     });
     
     // payer with just the activation fee and a threshold above post-debit
@@ -149,7 +150,7 @@ describe("ΩN/18 threshold gate", () => {
 
     const maskProg = makeOpcodeBitmask(prog, [0, 6, 12, 18, 24, 30, 36, 38])
 
-    const st = runBlob(makeBlob(prog, maskProg), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, maskProg), GAS, { env, memInit: mem, strictVm: false, heapPointer: 0x20000 });
     expect(st.registers[7]).toBe(CASH);
   });
 });

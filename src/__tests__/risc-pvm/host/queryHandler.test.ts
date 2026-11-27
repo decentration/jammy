@@ -37,7 +37,7 @@ describe("ΩQ query handler", () => {
     const code = prog(0x20, 0); // low page => unmapped
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
     const env  = makeHostEnv({ initAcc: { allocator: { env: { currentServiceId: SVC_ID, deltas: new Map() } } } as any });
-    const st   = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st   = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
@@ -49,7 +49,7 @@ describe("ΩQ query handler", () => {
     const mem = new Uint8Array(1<<20); mem.set(H, HEAP);
     const code = prog(HEAP, 5);
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(NONE);
     expect(st.registers[8]).toBe(0n);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -72,7 +72,7 @@ describe("ΩQ query handler", () => {
     const code = prog(HEAP, 3);
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
 
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(0n);
     expect(st.registers[8]).toBe(0n);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -91,7 +91,7 @@ describe("ΩQ query handler", () => {
     const code = prog(HEAP, 1);
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
 
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(1n + (x << 32n));
     expect(st.registers[8]).toBe(0n);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -112,7 +112,7 @@ describe("ΩQ query handler", () => {
     const code = prog(HEAP, 2);
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
 
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(2n + (x << 32n));
     expect(st.registers[8]).toBe(y);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -135,7 +135,7 @@ describe("ΩQ query handler", () => {
     const code = prog(HEAP, 0);
     const bitmask = makeOpcodeBitmask(code, [0, 6, 12, 14]);
 
-    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(code, bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(3n + (x << 32n));
     expect(st.registers[8]).toBe(y + (z << 32n));
     expect(st.exit?.type).toBe(ExitReasonType.Panic);

@@ -18,7 +18,7 @@ function makeCode() {
     Opcodes.load_imm, 9,  3, 0,0,0,  // r9  (kz)  // "foo"
     Opcodes.load_imm, 10, DST_ADDR & 0xff, DST_ADDR>>8 & 0xff, (DST_ADDR>>16) & 0xff,(DST_ADDR>>24) & 0xff,  // r10 (o) 
     Opcodes.load_imm, 11, 0,0,0,0,  // r11 (f) 
-    Opcodes.load_imm, 12, 0,0,0,0,   // r12 (l)   // 0 -> to end
+    Opcodes.load_imm, 12, 0xff,0xff,0,0,   // r12 (l) = 65535 (large enough to copy entire value)
     Opcodes.ecalli, 3, // host-call 
     Opcodes.trap
   );
@@ -71,42 +71,21 @@ describe("ΩR read handler", () => {
     const fooKey = Uint8Array.of(0x66, 0x6f, 0x6f);
     const mem = new Uint8Array(1 << 20);
     mem.set(fooKey, KEY_ADDR);
-    
-    const servicePrefix = toLE(BigInt.asUintN(32, xsId), 4);
-    const prefixed = new Uint8Array(servicePrefix.length + fooKey.length);
-    prefixed.set(servicePrefix, 0);
-    prefixed.set(fooKey, servicePrefix.length);
-    const digestHex = Buffer.from(hash(prefixed)).toString("hex");
-    
-    // stage xs with the value under that digest key
+
+    // The read handler passes raw key bytes to env.getStorage, which stores them
+    // under Buffer.from(key).toString("hex"). So store under the raw key hex.
+    const rawKeyHex = Buffer.from(fooKey).toString("hex"); // "666f6f"
+
+    // stage xs with the value under the raw key
     const VALUE = Uint8Array.from([1, 2, 3, 4, 5, 6]);
-    const xsAcct: ServiceAccount = {
-      storage: new Map([[digestHex, VALUE]]),
-      preimages: new Map(),
-      lookupStorage: new Map(),
-      rootCodeHash: 0n,
-      balance: 0n,
-      gasAccumulate: 0n,
-      gasOnTransfer: 0n,
-      cores: new Uint8Array(0),
-      selectorMap: new Map(),
-      ticketNext: 0n,
-      coresOffset: 0,
-      ticketIndex: 0,
-    };
-   
-    mem.set(fooKey, KEY_ADDR);  // key "foo" at KEY_ADDR 
-    
-    // const store  = new Map<string, Uint8Array>().set(Array.from(digestFoo).join(","), VALUE);
-    xsAcct.storage.set(digestHex, VALUE);
 
-    const env = makeHostEnv({ now: 0n });
+    // Use the storage option of makeHostEnv to pre-populate storage
+    const storage = new Map<string, Uint8Array>([[rawKeyHex, VALUE]]);
+
+    const env = makeHostEnv({ now: 0n, storage });
     env.acc.allocator.env.currentServiceId = xsId;         // xs
-    env.acc.allocator.env.deltas.set(xsId, xsAcct); 
-   
-    env.putService(xsId, xsAcct);
 
-    const st = runBlob(blob, 100n, { env, memInit: mem });
+    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false, heapPointer: DST_ADDR + 0x1000 });
 
     console.log("Registers after run:", st.registers);
     expect(st.registers[7]).toBe(BigInt(VALUE.length));  // vLength
@@ -122,7 +101,7 @@ describe("ΩR read handler", () => {
     mem.set([0x66,0x6f,0x6f], KEY_ADDR);
 
     const env = makeHostEnv();  // empty storage
-    const st = runBlob(blob, 100n, { env, memInit: mem });
+    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false });
     console.log(st.registers);
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -147,9 +126,9 @@ describe("ΩR read handler", () => {
     const bitmask = Uint8Array.of(0b0000_0001, 0b1000_0010, 0b0010_0000, 0b0000_1000, 0b1000_0010, 0b0000_0010);
 
     const blob  = makeBlob(updatedCode, bitmask);
-    const st  = runBlob(blob, 100n, { env, memInit: mem });
+    const st  = runBlob(blob, 100n, { env, memInit: mem, strictVm: false });
     console.log("Registers after run:", st.registers);
-  
+
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
@@ -163,7 +142,7 @@ describe("ΩR read handler", () => {
   
     const mem = new Uint8Array(1 << 20);
     const env = makeHostEnv();
-    const st  = runBlob(badBlob, 100n, { env, memInit: mem });
+    const st  = runBlob(badBlob, 100n, { env, memInit: mem, strictVm: false });
   
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -195,8 +174,8 @@ describe("ΩR read handler", () => {
     const store = new Map<string, Uint8Array>().set("102,111,111", VAL); // "foo" key in storage
     const env   = makeHostEnv({ now: 0n, storage: store }); // vectors={}, now=0, storage=store
   
-    const st = runBlob(blob, 100n, { env, memInit: mem });
-  
+    const st = runBlob(blob, 100n, { env, memInit: mem, strictVm: false });
+
     expect(st.registers[7]).toBe(NONE); // dest not writable
     expect(st.exit?.type).toBe(ExitReasonType.Panic);  // trap executes last
   });

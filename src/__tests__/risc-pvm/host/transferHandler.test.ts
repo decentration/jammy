@@ -61,31 +61,26 @@ describe("ΩT transfer handler", () => {
     }) as any;
 
     env.acc.allocator.env.currentServiceId = SVC_ID;
-    env.acc.allocator.env.designations = new Map([[0, 1n]]); // index 0 -> destId 1n
-
-    // env.activationFee = ACTIVATION_FEE; // threshold fallback
-    const accEnv = env?.initAcc?.allocator?.env;
-    // if (accEnv) {
-    //     accEnv.currentServiceId = SVC_ID;
-    // }
-    // setDesignations(env, [[0, 1n]]);
 
     // write memo into heap
     const memo = new Uint8Array(WT).fill(7);
-    const code = makeCode({ d: 0n, a: 100n, l: 10n, o: HEAP });
+    // v0.7.2: r7 is direct destination service ID
+    const code = makeCode({ d: 1n, a: 100n, l: 10n, o: HEAP });
     const blob = makeBlob(code);
 
     const mem = new Uint8Array(1 << 20);
     mem.set(memo, HEAP);
 
-    const st = runBlob(blob, 1_000_000n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(blob, 1_000_000n, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic); // trap
     expect(st.registers[7]).toBe(OK);
-    expect(env.getService(SVC_ID)?.balance).toBe(900n);
+    // Balance debit is staged in deltas, not committed store
+    const stagedXs = env.acc.allocator.env.deltas.get(SVC_ID);
+    expect(stagedXs?.balance).toBe(900n);
     expect(env.acc.allocator.transfers?.length).toBe(1);
     expect(env.acc.allocator.transfers![0].memo).toEqual(memo);
-    expect(env.acc.allocator.transfers![0].to).toBe(1n);;
+    expect(env.acc.allocator.transfers![0].to).toBe(1n);
   });
 
   it("WHO when dest service unknown", () => {
@@ -93,7 +88,7 @@ describe("ΩT transfer handler", () => {
     env.activationFee = 10n;
     const memo = new Uint8Array(WT).fill(1);
     const code = makeCode({ d: 123n, a: 100n, l: 10n, o: HEAP });
-    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: (() => { const m = new Uint8Array(1 << 20); m.set(memo, HEAP); return m; })(), strictVm: false });
+    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: (() => { const m = new Uint8Array(1 << 20); m.set(memo, HEAP); return m; })(), heapPointer: 0x11000, strictVm: false });
     expect(st.registers[7]).toBe(WHO);
   });
 
@@ -105,13 +100,13 @@ describe("ΩT transfer handler", () => {
       activationFee: 10n,
     }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
-    env.acc.allocator.env.designations = new Map([[0, 1n]]);
 
     const memo = new Uint8Array(WT).fill(2);
     const mem = new Uint8Array(1 << 20); mem.set(memo, HEAP);
 
-    const code = makeCode({ d: 0n, a: 100n, l: 5n, o: HEAP });
-    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: mem, strictVm: false });
+    // v0.7.2: r7 is the direct destination service ID (not a designations index)
+    const code = makeCode({ d: 1n, a: 100n, l: 5n, o: HEAP });
+    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
     expect(st.registers[7]).toBe(LOW);
   });
 
@@ -129,8 +124,9 @@ describe("ΩT transfer handler", () => {
     const memo = new Uint8Array(WT).fill(3);
     const mem = new Uint8Array(1 << 20); mem.set(memo, HEAP);
 
-    const code = makeCode({ d: 0n, a: 10n, l: 10n, o: HEAP }); // 10 < 50 ⇒ CASH
-    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: mem, strictVm: false });
+    // GP: CASH iff balance − amount < threshold. 1000 − 970 = 30 < 50 ⇒ CASH.
+    const code = makeCode({ d: 0n, a: 970n, l: 10n, o: HEAP });
+    const st = runBlob(makeBlob(code), 100_000n, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
     expect(st.registers[7]).toBe(CASH);
   });
 
@@ -173,7 +169,7 @@ describe("ΩT transfer gas charge (v0.7.2)", () => {
     const mem = new Uint8Array(1 << 20);
     mem.set(memo, HEAP);
 
-    const st = runBlob(blob, initialGas, { env, memInit: mem, strictVm: false });
+    const st = runBlob(blob, initialGas, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
     // Success: gas charged = base (10) + gasLim (20) = 30
@@ -185,21 +181,19 @@ describe("ΩT transfer gas charge (v0.7.2)", () => {
     const sender = { balance: 1000n, gasOnTransfer: 0n } as any;
     const env = makeHostEnv({ accounts: new Map([[SVC_ID, sender]]) }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
-    // No designations set - will cause WHO error
-    env.acc.allocator.env.designations = new Map();
 
     const memo = new Uint8Array(WT).fill(1);
     const gasLim = 100n; // Large gasLim to make difference observable
     const initialGas = 1000n;
-    const code = makeCode({ d: 0n, a: 100n, l: gasLim, o: HEAP });
+    // v0.7.2: r7 is direct destination service ID. Use non-existent service to trigger WHO.
+    const code = makeCode({ d: 99n, a: 100n, l: gasLim, o: HEAP });
     const mem = new Uint8Array(1 << 20);
     mem.set(memo, HEAP);
 
-    const st = runBlob(makeBlob(code), initialGas, { env, memInit: mem, strictVm: false });
+    const st = runBlob(makeBlob(code), initialGas, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
 
     expect(st.registers[7]).toBe(WHO);
     // WHO failure: only base 10 gas charged, NOT 10 + 100 = 110
-    // With fix, gas should be initialGas - 10 - instruction_costs
   });
 
   it("failure path (LOW): charges only 10 gas", () => {
@@ -210,15 +204,15 @@ describe("ΩT transfer gas charge (v0.7.2)", () => {
       activationFee: 10n,
     }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
-    env.acc.allocator.env.designations = new Map([[0, 1n]]);
 
     const memo = new Uint8Array(WT).fill(2);
     const gasLim = 5n; // Less than dest.gasOnTransfer (50) -> LOW
-    const code = makeCode({ d: 0n, a: 100n, l: gasLim, o: HEAP });
+    // v0.7.2: r7 is direct destination service ID
+    const code = makeCode({ d: 1n, a: 100n, l: gasLim, o: HEAP });
     const mem = new Uint8Array(1 << 20);
     mem.set(memo, HEAP);
 
-    const st = runBlob(makeBlob(code), 1000n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(makeBlob(code), 1000n, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
 
     expect(st.registers[7]).toBe(LOW);
     // LOW failure: only base 10 gas charged
@@ -234,15 +228,16 @@ describe("ΩT transfer gas charge (v0.7.2)", () => {
       activationFee: 1n,
     }) as any;
     env.acc.allocator.env.currentServiceId = SVC_ID;
-    env.acc.allocator.env.designations = new Map([[0, 1n]]);
 
     const memo = new Uint8Array(WT).fill(3);
     const gasLim = 100n; // Large to make difference observable
-    const code = makeCode({ d: 0n, a: 10n, l: gasLim, o: HEAP }); // 10 < threshold 50 => CASH
+    // v0.7.2: r7 is direct destination service ID
+    // GP: CASH iff balance − amount < threshold. 1000 − 970 = 30 < 50 ⇒ CASH.
+    const code = makeCode({ d: 1n, a: 970n, l: gasLim, o: HEAP });
     const mem = new Uint8Array(1 << 20);
     mem.set(memo, HEAP);
 
-    const st = runBlob(makeBlob(code), 1000n, { env, memInit: mem, strictVm: false });
+    const st = runBlob(makeBlob(code), 1000n, { env, memInit: mem, heapPointer: 0x11000, strictVm: false });
 
     expect(st.registers[7]).toBe(CASH);
     // CASH failure: only base 10 gas charged

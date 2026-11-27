@@ -67,8 +67,8 @@ describe("ΩO poke handler", () => {
       console.log("innerMem before poke", innerMem, "mem", mem.slice(SRC, SRC+4));
   
       const blob = makeBlob(outerCodePoke(0, SRC, 4, 4)); // write at inner offset 4
-      const st   = runBlob(blob, GAS, { env, memInit: mem });
-  
+      const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: SRC + 0x1000 });
+
       expect(st.registers[7]).toBe(OK);
       // expect(env.machineTable.get(0)!.u.vPages.slice(4,8)).toEqual(Uint8Array.of(9,9,9,9));
       expect(env.machineTable.get(0)!.u.vPages.get(0)?.slice(4,8)).toEqual(Uint8Array.of(9,9,9,9));
@@ -80,15 +80,15 @@ describe("ΩO poke handler", () => {
       const env  = makeHostEnv();
       const mem  = new Uint8Array(1<<20).fill(7);
       const blob = makeBlob(outerCodePoke(55, SRC, 0, 2));
-      const st   = runBlob(blob, GAS, { env, memInit: mem });
-  
+      const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: SRC + 0x1000 });
+
       expect(st.registers[7]).toBe(WHO);
     });
   
     it("outer src unmapped -> Panic", () => {
       const env = makeHostEnv({ machines: new Map([[0, machine0]]) });
       const blob = makeBlob(outerCodePoke(0, BAD_ADDR, 0, 4));
-      const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20) });
+      const st   = runBlob(blob, GAS, { env, memInit:new Uint8Array(1<<20), strictVm: false });
   
       expect(st.exit?.type).toBe(ExitReasonType.Panic);
     });
@@ -99,8 +99,8 @@ describe("ΩO poke handler", () => {
       mem.set([1,1,1], SRC);
   
       const blob = makeBlob(outerCodePoke(0, SRC, 20, 3)); // 20+3 > 16 -> OOB
-      const st   = runBlob(blob, GAS, { env, memInit: mem });
-  
+      const st   = runBlob(blob, GAS, { env, memInit: mem, strictVm: false, heapPointer: SRC + 0x1000 });
+
       expect(st.registers[7]).toBe(OOB);
     });
   });

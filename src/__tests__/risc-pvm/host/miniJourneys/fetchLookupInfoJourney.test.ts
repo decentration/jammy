@@ -45,7 +45,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
     
     const mem = new Uint8Array(1<<20);
-    const st  = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: DST + 0x10000, strictVm: false });
     
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7] > 0n).toBe(true);     // total length > 0
@@ -66,7 +66,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
 
     const mem = new Uint8Array(1<<20);
-    const st  = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, heapPointer: DST + 0x10000, strictVm: false });
 
     expect(st.registers[7]).toBe(NONE);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -86,7 +86,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,6,12,18,24,26]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
@@ -96,10 +96,11 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
       preImage: new Map([[Buffer.from(H).toString("hex"), PREIMAGE]]),
       initAcc: { allocator: { env: { currentServiceId: xs } as any } as any }
     });
-    // minimal xs account
+    // minimal xs account — GP ΩL scopes a WILD lookup to the service's OWN a_p, so seed
+    // PREIMAGE into xs's own preimage dictionary (not just the global cross-service map).
     env.putService(xs, {
       storage: new Map(),
-      preimages: new Map(),
+      preimages: new Map([[Buffer.from(H).toString("hex"), PREIMAGE]]),
       lookupStorage: new Map(),
       rootCodeHash: 0n,
       balance: 0n,
@@ -134,7 +135,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     const hexKey   = Buffer.from(H).toString("hex");
     expect(hexInMem).toBe(hexKey);
   
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(BigInt(PREIMAGE.length));
     expect(st.memory.slice(DST, DST+6)).toEqual(PREIMAGE.subarray(5, 11));
@@ -159,7 +160,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,10,16,22,28,30]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: mem, strictVm: false });
 
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
     expect(st.registers[7]).toBe(NONE);   // v = empty => NONE
@@ -188,7 +189,7 @@ describe("Journey: ΩY (fetch) + ΩL (lookup) + ΩI (info)", () => {
     );
     const mask = makeOpcodeBitmask(prog, [0,10,16,22,28,30]);
 
-    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(makeBlob(prog, mask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 });

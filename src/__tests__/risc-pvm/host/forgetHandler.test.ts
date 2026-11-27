@@ -30,7 +30,7 @@ describe("ΩF forget handler", () => {
     const env = makeHostEnv({ initAcc: makeAcc(xsId) });
 
     // off is below 64 KiB -> low-memory 
-    const st = runBlob(makeBlob(prog(0x20, 0), bitmask), GAS, { env, memInit: new Uint8Array(1<<20) });
+    const st = runBlob(makeBlob(prog(0x20, 0), bitmask), GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
 
@@ -43,7 +43,7 @@ describe("ΩF forget handler", () => {
     const h = new Uint8Array(32).fill(0x11); 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
 
-    const st = runBlob(makeBlob(prog(HEAP, 7), bitmask), GAS, { env, memInit: mem });
+    const st = runBlob(makeBlob(prog(HEAP, 7), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
     expect(st.registers[7]).toBe(HUH);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });
@@ -64,7 +64,7 @@ describe("ΩF forget handler", () => {
     env.putService(xsId, xs);
 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
-    const st  = runBlob(makeBlob(prog(HEAP, 3), bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog(HEAP, 3), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
@@ -94,7 +94,7 @@ describe("ΩF forget handler", () => {
     env.putService(xsId, xs);
 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
-    const st  = runBlob(makeBlob(prog(HEAP, 4), bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog(HEAP, 4), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
 
@@ -123,7 +123,7 @@ describe("ΩF forget handler", () => {
     env.putService(xsId, xs);
 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
-    const st  = runBlob(makeBlob(prog(HEAP, 5), bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog(HEAP, 5), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
 
@@ -146,7 +146,7 @@ describe("ΩF forget handler", () => {
     env.putService(xsId, xs);
 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
-    const st  = runBlob(makeBlob(prog(HEAP, 6), bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog(HEAP, 6), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(OK);
 
@@ -173,7 +173,7 @@ describe("ΩF forget handler", () => {
     xs.ledger = new Map([[hHex, inner]]);
 
     const mem = new Uint8Array(1<<20); mem.set(h, HEAP);
-    const st  = runBlob(makeBlob(prog(HEAP, 2), bitmask), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(prog(HEAP, 2), bitmask), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     expect(st.registers[7]).toBe(HUH);
     // no staged mutation recorded for xs

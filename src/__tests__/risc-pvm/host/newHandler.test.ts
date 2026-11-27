@@ -1,6 +1,6 @@
 import { buildBlob } from "../../../risc-pvm/interpreter/deblob";
-import { ACTIVATION_FEE, CASH, FULL, HASH_BYTES, RING_START } from "../../../risc-pvm/interpreter/host/consts";
-import { nextIdInRing } from "../../../risc-pvm/interpreter/host/helpers";
+import { BI, BL, BS, CASH, FULL, HASH_BYTES, RING_START } from "../../../risc-pvm/interpreter/host/consts";
+import { advanceAllocator, checkAlloc } from "../../../risc-pvm/interpreter/host/helpers";
 import { HostEnvInterface, makeHostEnv } from "../../../risc-pvm/interpreter/host/hostEnvInterface";
 import { AccumulateContext } from "../../../risc-pvm/interpreter/host/types";
 import { Opcodes } from "../../../risc-pvm/interpreter/instructions/opcodes";
@@ -10,6 +10,15 @@ import { ExitReasonType } from "../../../risc-pvm/interpreter/types";
 const HEAP = 0x18000;
 const GAS  = 100n;
 const CODE_HASH = new Uint8Array(32).fill(0xAA);
+
+// GP 9.8 / ΩN: a fresh account's threshold balance at = BS + BI·a_i + BL·a_o − a_f, with
+// a_i = 2·|a_l| + |a_s| = 2 (one solicited code preimage, empty storage), a_o = 81 + code_len
+// (code_len = the label l), a_f = 0. The handler sets the new account's balance to at and debits
+// the payer at; CASH iff (payer_balance − at) < (payer)_t. Fund payers well above 2·at so the
+// success path is exercised.
+const atFor = (label: number | bigint) =>
+  BigInt(BS) + BigInt(BI) * 2n + BigInt(BL) * (81n + BigInt(label));
+const FUND = 1_000_000n;
 
 
 // program: load o,l,g,m,f,i then ecalli 9 (ΩN), then trap
@@ -91,10 +100,12 @@ describe("ΩN newHandler (0.7.1) of gp", () => {
     mem.set(codeHash, HEAP);
 
     const xs = 0x1111_2222_3333_4444n;
-    const env = mkEnvWithPayer(xs, 100n);
+    const env = mkEnvWithPayer(xs, FUND);
+    // Set allocator index to RING_START so the allocated id is in the valid band
+    env.acc.allocator.index = RING_START;
 
     const blob = makeBlob(mkCode(HEAP, 7, 11,22, 0, 0)); // l,g,m,f,i
-    const st = runBlob(blob, GAS, { env, memInit: mem });
+    const st = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
     const newId = st.registers[7];
     expect(newId >= RING_START).toBe(true);
@@ -102,10 +113,10 @@ describe("ΩN newHandler (0.7.1) of gp", () => {
     const payer = env.acc.allocator.env.deltas.get(xs)!;
     const acct  = env.acc.allocator.env.deltas.get(newId)!;
 
-    const ACTIVATION_FEE = env.activationFee ?? 0n
-    expect(payer.balance).toBe(100n - ACTIVATION_FEE);
-    console.log("activation fee", env.activationFee)
-    expect(acct.balance).toBe(env.activationFee);
+    // GP ΩN: payer debited at; new account funded with at.
+    const at = atFor(7);
+    expect(payer.balance).toBe(FUND - at);
+    expect(acct.balance).toBe(at);
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
 });
 
@@ -115,15 +126,15 @@ it("explicit id by root (i < S) -> returns i and uses it", () => {
   mem.set(H, HEAP);
 
   const xs = 0xaaaa_bbbb_cccc_ddddn;
-  const env = mkEnvWithPayer(xs, 50n, { root: xs });
+  const env = mkEnvWithPayer(xs, FUND, { root: xs });
 
   const explicit = 5;
   const blob = makeBlob(mkCode(HEAP, 9, 77, 88, 0, explicit));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
   expect(st.registers[7]).toBe(BigInt(explicit));
   expect(env.acc.allocator.env.deltas.has(BigInt(explicit))).toBe(true);
-  expect(env.acc.allocator.env.deltas.get(xs)!.balance).toBe(50n - ACTIVATION_FEE);
+  expect(env.acc.allocator.env.deltas.get(xs)!.balance).toBe(FUND - atFor(9));
 });
 
 it("explicit id by root (i < S) -> returns i and uses it", () => {
@@ -132,15 +143,15 @@ it("explicit id by root (i < S) -> returns i and uses it", () => {
   mem.set(H, HEAP);
 
   const xs = 0xaaaa_bbbb_cccc_ddddn;
-  const env = mkEnvWithPayer(xs, 50n, { root: xs });
+  const env = mkEnvWithPayer(xs, FUND, { root: xs });
 
   const explicit = 5;
   const blob = makeBlob(mkCode(HEAP, 9, 77, 88, 0, explicit));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
   expect(st.registers[7]).toBe(BigInt(explicit));
   expect(env.acc.allocator.env.deltas.has(BigInt(explicit))).toBe(true);
-  expect(env.acc.allocator.env.deltas.get(xs)!.balance).toBe(50n - ACTIVATION_FEE)
+  expect(env.acc.allocator.env.deltas.get(xs)!.balance).toBe(FUND - atFor(9))
 });
 
 it("explicit id already staged -> FULL", () => {
@@ -149,13 +160,13 @@ it("explicit id already staged -> FULL", () => {
   mem.set(H, HEAP);
 
   const xs = 0x1234_1234_1234_1234n;
-  const env = mkEnvWithPayer(xs, 50n, { root: xs });
+  const env = mkEnvWithPayer(xs, FUND, { root: xs });
 
   const explicit = 7;
   env.acc.allocator.env.deltas.set(BigInt(explicit), { mock: true });
 
   const blob = makeBlob(mkCode(HEAP, 3, 1, 1, 0, explicit));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
   expect(st.registers[7]).toBe(FULL);
 });
@@ -165,7 +176,7 @@ it("invalid codehash ptr -> Panic", () => {
   const env = mkEnvWithPayer(xs, 100n);
 
   const blob = makeBlob(mkCode(HEAP, 5, 6, 7, 0, 0));
-  const st   = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20) });
+  const st   = runBlob(blob, GAS, { env, memInit: new Uint8Array(1<<20), strictVm: false });
 
   expect(st.exit?.type).toBe(ExitReasonType.Panic);
 });
@@ -179,7 +190,7 @@ it("label out-of-range -> Panic", () => {
   const env = mkEnvWithPayer(xs, 100n);
 
   const blob = makeBlob(mkCode(HEAP, 0x1_0000_0000, 10, 20, 0, 0));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
   expect(st.exit?.type).toBe(ExitReasonType.Panic);
 });
@@ -190,11 +201,11 @@ it("stores rootCodeHash and gas limits on the new account", () => {
   mem.set(H, HEAP);
 
   const xs = 0x0f0f_f0f0_0f0f_f0f0n;
-  const env = mkEnvWithPayer(xs, 100n);
+  const env = mkEnvWithPayer(xs, FUND);
 
   const GAS_ACC = 1234, GAS_TRANSFER = 5678;
   const blob = makeBlob(mkCode(HEAP, 42, GAS_ACC, GAS_TRANSFER, 0, 0));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
   const id   = st.registers[7];
   const svc  = env.acc.allocator.env.deltas.get(id)!;
 
@@ -210,11 +221,11 @@ it("(c,l) pair is recorded in lookupStorage", () => {
   mem.set(H, HEAP);
 
   const xs = 0x2222_3333_4444_5555n;
-  const env = mkEnvWithPayer(xs, 100n);
+  const env = mkEnvWithPayer(xs, FUND);
 
   const l = 1234;
   const blob = makeBlob(mkCode(HEAP, l, 9, 9, 0, 0));
-  const st   = runBlob(blob, GAS, { env, memInit: mem });
+  const st   = runBlob(blob, GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
   const id = st.registers[7];
   const acct = env.acc.allocator.env.deltas.get(id)!;
@@ -230,20 +241,22 @@ it("(c,l) pair is recorded in lookupStorage", () => {
   expect(acct.lookupStorage.has(clKey)).toBe(true);
 });
 
-  it("skips taken ids and advances allocator cursor", () => {
+  it("allocates at current index and advances allocator cursor", () => {
     const mem = new Uint8Array(1<<20);
     mem.set(CODE_HASH, HEAP);
 
     const xs = 0x9999_aaaa_bbbb_ccccn;
-    const env = mkEnvWithPayer(xs, 100n);
+    const env = mkEnvWithPayer(xs, FUND);
 
-    const id1 = nextIdInRing(env.acc.allocator.index);
-    env.putService(id1, mkService(id1, 0n, 0n));
+    // Set allocator index to RING_START (a free slot)
+    env.acc.allocator.index = RING_START;
 
-    const id2 = nextIdInRing(id1);
-    const st  = runBlob(makeBlob(mkCode()), GAS, { env, memInit: mem });
+    const st  = runBlob(makeBlob(mkCode()), GAS, { env, memInit: mem, heapPointer: 0x19000, strictVm: false });
 
-    expect(st.registers[7]).toBe(id2);
-    expect(env.acc.allocator.index).toBe(id2);
+    // Handler allocates at current index (RING_START)
+    expect(st.registers[7]).toBe(RING_START);
+    // After allocation, cursor advances to checkAlloc(advanceAllocator(RING_START))
+    const expectedNext = advanceAllocator(RING_START);
+    expect(env.acc.allocator.index).toBe(expectedNext);
   });
 })
