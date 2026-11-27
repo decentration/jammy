@@ -1,6 +1,11 @@
 
 import { StatsState, StatsInput, StatsOutput, PerformanceRecord, FlatStatsState } from "./types";
 import { EPOCH_LENGTH } from "../../consts";
+import { toHexNoPrefix } from "../../utils";
+
+function keyHex(k: Uint8Array | string): string {
+  return typeof k === "string" ? k.toLowerCase().replace(/^0x/, "") : toHexNoPrefix(k);
+}
 
 /**
  * applyStatsStf:
@@ -50,18 +55,32 @@ export function applyStatsStf(
       newAccumulator[input.author_index].pre_images_size += totalPreimagesSize;
     }
   
-    // 2) For each guarantee => for each signature => increment guarantees for that validator index
-    for (const g of input.extrinsic.guarantees) {
-      for (const sig of g.signatures) {
-        const v = sig.validator_index;
-        if (newAccumulator[v]) {
+    // 2) GP 13.5: π′_V[v]_g ≡ a[v]_g + (κ′_v ∈ G) — boolean, against the reporters
+    // set G (GP 11.26). G holds Ed25519 KEYS resolved from the assignment set M/M*,
+    // which may be the previous epoch's validators — so credential indices cannot be
+    // credited directly; map each κ′ entry's key into G instead.
+    if (input.reporters !== undefined) {
+      const gSet = new Set(input.reporters.map(keyHex));
+      for (let v = 0; v < newAccumulator.length; v++) {
+        const val = preState.curr_validators?.[v];
+        if (val && gSet.has(keyHex(val.ed25519))) {
           newAccumulator[v].guarantees += 1;
         }
+      }
+    } else {
+      // No reporters supplied (stats-only vectors): credential indices ARE κ′ indices
+      // there; still boolean per GP (a validator guaranteeing on two cores gets +1).
+      const credited = new Set<number>();
+      for (const g of input.extrinsic.guarantees) {
+        for (const sig of g.signatures) credited.add(sig.validator_index);
+      }
+      for (const v of credited) {
+        if (newAccumulator[v]) newAccumulator[v].guarantees += 1;
       }
     }
   
     // 3) For each assurance => increment assurances for that validator_index
-    console.log(`[stats] assurances: count=${input.extrinsic.assurances.length} indices=[${input.extrinsic.assurances.map((a: any) => a.validator_index).join(',')}] accumLen=${newAccumulator.length}`);
+    if (process.env.JAM_DEBUG_ACC === "1") console.log(`[stats] assurances: count=${input.extrinsic.assurances.length} indices=[${input.extrinsic.assurances.map((a: any) => a.validator_index).join(',')}] accumLen=${newAccumulator.length}`);
     for (const a of input.extrinsic.assurances) {
       if (newAccumulator[a.validator_index]) {
         newAccumulator[a.validator_index].assurances += 1;

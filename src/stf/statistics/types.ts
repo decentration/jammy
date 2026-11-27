@@ -21,6 +21,11 @@ export interface StatsStf {
     slot: number;          // TimeSlot = u32
     author_index: number;  // ValidatorIndex = u32
     extrinsic: ExtrinsicData;
+    // Reporters set G (GP 11.26): Ed25519 keys of the credential signers, resolved
+    // against the assignment set M/M* by the reports STF. When absent, the stats STF
+    // falls back to crediting credential indices directly (valid only when the
+    // signing set is the current epoch's κ′).
+    reporters?: (Uint8Array | string)[];
   }
   
   export type StatsOutput = null;
