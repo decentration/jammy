@@ -49,6 +49,9 @@ export async function accumulateAcceptedReports(
       context: rep.context,
     };
 
+    if (process.env.JAM_DEBUG_OPERAND === "1") {
+      console.log(`[acceptedRep] hash=${Buffer.from(repHash).toString('hex').slice(0,12)} results=${rep.results.length} payloads=[${rep.results.map((r:any)=>Buffer.from(r.payload_hash ?? new Uint8Array()).toString('hex').slice(0,8)).join(',')}] svcs=[${rep.results.map((r:any)=>r.service_id).join(',')}] gas=[${rep.results.map((r:any)=>r.accumulate_gas).join(',')}]`);
+    }
     // Aggregate each result to its service
     for (const res of rep.results) {
       const sid = res.service_id;

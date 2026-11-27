@@ -11,93 +11,79 @@ export function gatherAccumulatableReports(
     inputReports: Reports,
     state: AccumulateState
   ): { accumulatable_items: ReadyRecord[], ready_queue_posterior_flattened: ReadyRecord[] } {
-    console.log("gatherAccumulatableReports reports", inputReports);
+    if (process.env.JAM_DEBUG_ACC === "1") console.log("gatherAccumulatableReports reports", inputReports);
 
     const readyQueue = state.ready_queue;
-    // gather all items in the ready queue
-    const allQueueItems: ReadyRecord[] = [];
-    let nowAccumulateItems:  ReadyRecord[] = []; // W*= W! concat satisfied WQ
-    let readyQueueItems: ReadyRecord[] = []; // WQ waiting
+    let nowAccumulateItems:  ReadyRecord[] = []; // R∗ = R! ⌢ Q(q)
+    let readyQueueItems: ReadyRecord[] = []; // posterior ω (still-waiting)
 
-    // partition new items with no dependencies vs. queued
     const decided = new Set<ReadyRecord>();
 
-    // building the working queue
-
-    //  Flatten existing queue
-    for (const sub of state.ready_queue) allQueueItems.push(...sub);
-
-    // put all deps (prerequisites or segment_root_lookup) in dependencies
+    // GP 12.4/12.11: R∗ ≡ R! ⌢ Q(q), where q = ω ⌢ RQ.
+    //   R! = new reports (R) with NO prerequisites AND NO segment-root lookups — accumulated
+    //        IMMEDIATELY, in core order (R is core-ordered per GP 11.16), and BEFORE the queue.
+    //   RQ = new reports WITH deps — these JOIN the existing ready_queue ω and are released by Q
+    //        only once their deps are satisfied. A prereq that is already satisfied (by history ξ)
+    //        does NOT promote a report into R!: the R!/RQ split is purely on |deps|=0, so such a
+    //        report still accumulates AFTER R! (this was the bug — it was pulled ahead of R!).
+    const Rbang: ReadyRecord[] = [];
+    const queue: ReadyRecord[] = [];
+    // ω (existing pending queue) comes first within q
+    for (const sub of state.ready_queue) queue.push(...sub);
+    // partition new reports R into R! / RQ
     for (const rep of inputReports) {
-        const prereqDeps = rep.context.prerequisites ?? []; 
+        const prereqDeps = rep.context.prerequisites ?? [];
         const srDeps =
         (rep.segment_root_lookup ?? []).map(x => x.work_package_hash as Uint8Array);
-        const allDeps = prereqDeps.concat(srDeps);  
+        const allDeps = prereqDeps.concat(srDeps);
         const item: ReadyRecord = { report: rep, dependencies: allDeps };
-        allQueueItems.push(item);
+        if (allDeps.length === 0) Rbang.push(item); // R!
+        else queue.push(item);                       // RQ → appended after ω
     }
-    
+
+    // R! accumulates first (GP 12.11: R∗ = R! ⌢ Q(q))
+    for (const item of Rbang) { nowAccumulateItems.push(item); decided.add(item); }
 
     const accumulatedHashSet = new Set(
       state.accumulated.flat().map(toHex)
     );
 
-    // using this while boolean approach, can probably be optimized (TODO)
+    // Q(q): iteratively release queue items whose deps are ALL satisfied — by accumulated
+    // history ξ, by R!, or by items accumulated earlier this round. Preserves q (ω⌢RQ) order.
     let progress = true;
-
-    console.log("alQueuItems")
-
-    // 
     while (progress) {
       progress = false;
-
       const nowHashSet = new Set(nowAccumulateItems.map(wr => toHex(wr.report.package_spec.hash)));
-
-  
-      for (const item of allQueueItems) {
-        if (decided.has(item)) {
-          continue; 
-        }
-
-        // Check if the item has no dependencies
+      for (const item of queue) {
+        if (decided.has(item)) continue;
         const deps = item.dependencies ?? [];
-        // if item has no dependencies then its accumulated and can go str aight to W!
-        if (deps.length === 0) {
-          nowAccumulateItems.push(item);
-          decided.add(item);
-          progress = true;
-          continue;
-        }   
-              
-        // If we find a dependency in the queue, then the item that the dep belongs to can still be accumulatable
-        // if all deps are in the queue then the item is accumulatable. 
-        // Check if all deps are satisfied (only with main items, not the items deps  => either dep is in "accumulated" list or is in nowAccumulateItems list
         const allDepsSatisfied = deps.every(depHash => {
           const depStr = toHex(depHash as Uint8Array);
-  
-          // Check if the dependency is in the accumulated list
           if (accumulatedHashSet.has(depStr)) return true;
-  
-          // Check if the dependency is in the nowAccumulateItems list
           if (nowHashSet.has(depStr)) return true;
-  
           return false;
         });
-
-  
         if (allDepsSatisfied) {
-          // => item can go to W!
           nowAccumulateItems.push(item);
           decided.add(item);
           progress = true;
         }
       }
     }
-  
-    // after no more items can be satisfied, everything not in "decided" is still waiting
+    const allQueueItems = queue; // remaining undecided = still-waiting (posterior ω)
+
+    // after no more items can be satisfied, everything not in "decided" is still waiting.
+    // GP 12.7-12.12: a waiting report's dependency set must have ALREADY-satisfied deps removed
+    // (those in the accumulated history ξ or accumulated this round) — only deps on still-pending
+    // packages remain. Keeping satisfied deps leaves stale 32-byte hashes in the posterior ϑ.
+    const satisfiedNow = new Set(nowAccumulateItems.map(wr => toHex(wr.report.package_spec.hash)));
     for (const item of allQueueItems) {
       if (!decided.has(item)) {
-        readyQueueItems.push(item);
+        const filteredDeps = (item.dependencies ?? []).filter(dep => {
+          const depStr = toHex(dep as Uint8Array);
+          return !accumulatedHashSet.has(depStr) && !satisfiedNow.has(depStr);
+        });
+        readyQueueItems.push({ ...item, dependencies: filteredDeps });
       }
     }
   

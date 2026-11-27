@@ -5,6 +5,7 @@ import { makeHostEnv } from "../../../risc-pvm/interpreter/host/hostEnvInterface
 import { runBlob } from "../../../risc-pvm/interpreter/runBlob";
 import { Gas } from "../../../types/types";
 import { compareBytes, toHex } from "../../../utils";
+import { hash } from "../../../utils/crypto";
 import { AccumulateEphemeral, AccumulateState, PreimagesStatusItem, ReadyRecord, StorageMapEntry } from "../types";
 // import { pvmAccumulate } from "../ffi/pvm_ffi/pvm_ffi"; 
 
@@ -143,14 +144,61 @@ export function applyDeferredTransfers(state: AccumulateState, accumulatedOutput
       if (dest) {
         const prevBal = dest.data.service.balance;
         dest.data.service.balance = (BigInt(dest.data.service.balance) + BigInt(t.amount)) & 0xFFFFFFFFFFFFFFFFn;
-        console.log(`[deferredTransfer] from=${t.src} to=${t.dest} amount=${t.amount} destBal: ${prevBal} → ${dest.data.service.balance}`);
+        if (process.env.JAM_DEBUG_ACC === "1") {
+          console.log(`[deferredTransfer] from=${t.src} to=${t.dest} amount=${t.amount} destBal: ${prevBal} → ${dest.data.service.balance}`);
+        }
       }
     }
   }
 }
 
-export function integratePreimages(state: AccumulateState) {
-  // (12.34) to (12.39)
+export function integratePreimages(
+  state: AccumulateState,
+  ephemerals: AccumulateEphemeral[] = [],
+  priorServiceIds?: Set<number>,
+) {
+  // GP 12.34-12.39: integrate provided preimages (ΩP) into the target service's state.
+  // For each provide (target s, blob i): add the blob to s's preimage store and mark its
+  // solicited lookup meta (h, z) as provided at the current slot.
+  // GP 12.4: the data "must have been solicited by a service but not yet provided IN THE
+  // PRIOR STATE." A service created THIS block had no prior-state solicitation, so its
+  // provided code is NOT integrated this block — a_l[(c,l)] stays [] (solicited, pending)
+  // and no blob is stored. We therefore skip provides whose target did
+  // not exist in the prior state. (Limitation: an EXISTING service that both solicits and
+  // provides the same (h,z) this block is still integrated; that requires a prior-a_l check
+  // and is not the observed failure mode.)
+  const slot = Number(state.slot ?? 0);
+  for (const ep of ephemerals) {
+    for (const p of (ep.providedPreimages ?? [])) {
+      if (priorServiceIds && !priorServiceIds.has(p.target)) continue; // created this block → defer
+      const acct: any = state.accounts.find(a => a.id === p.target);
+      if (!acct) continue;
+      const h = hash(p.blob);
+      const z = p.blob.length;
+      const hHex = toHex(h);
+      const d = acct.data;
+
+      // 1) add the preimage blob (C3: H(E4(0xFFFFFFFE) ⌢ h[1:29]) → blob)
+      d.preimages ??= [];
+      const haveBlob = d.preimages.some((e: any) =>
+        toHex((e.hash ?? e[0]) instanceof Uint8Array ? (e.hash ?? e[0]) : new Uint8Array(e.hash ?? e[0])) === hHex);
+      if (!haveBlob) d.preimages.push({ hash: h, blob: p.blob });
+
+      // 2) mark the solicited lookup meta (h, z): [] → [slot]
+      d.preimage_requests ??= [];
+      const req = d.preimage_requests.find((r: any) => {
+        const rh = r.key?.hash; const rhHex = rh ? toHex(rh instanceof Uint8Array ? rh : new Uint8Array(rh)) : "";
+        return rhHex === hHex && Number(r.key?.length) === z;
+      });
+      if (req) req.value = [slot];
+      else d.preimage_requests.push({ key: { hash: h, length: z }, value: [slot] });
+
+      // 3) footprint: a provided preimage adds the blob octets (the lookup meta was already
+      // counted when solicited). bytes += z; items unchanged (lookup already counted ×2).
+      const cur = typeof d.service.bytes === "bigint" ? d.service.bytes : BigInt(d.service.bytes ?? 0);
+      d.service.bytes = cur + BigInt(z);
+    }
+  }
 }
 
 // export async function pvmAccumulate(
@@ -218,7 +266,7 @@ export function updateReadyQueue(
   waiting: ReadyRecord[],
 ) {
 
-  console.log("waiting", waiting.map(r => toHex(r.report.package_spec.hash)));
+  if (process.env.JAM_DEBUG_ACC === "1") console.log("waiting", waiting.map(r => toHex(r.report.package_spec.hash)));
   let accumulatedHashes: Uint8Array[] = [];
   // 1) scrub every bucket with the hashes we just accumulated
   const done = new Set(accumulatedHashes.map(h => toHex(h)));
@@ -230,10 +278,6 @@ export function updateReadyQueue(
   // 2) find which of the new waiting reports aren’t already present implying that they are fresh.
   const existingReports = new Set(state.ready_queue.flatMap(b => b.map(r => toHex(r.report.package_spec.hash))));
   const freshReports = waiting.filter(r => !existingReports.has(toHex(r.report.package_spec.hash)));
-
-  console.log("oldLandingBucket", oldLandingBucket.map(r => toHex(r.report.package_spec.hash)));
-  console.log("existingReports", existingReports);
-  console.log("freshReports", freshReports.map(r => toHex(r.report.package_spec.hash)));
 
   wipeSkippedBuckets(state, preStateSlot, slot);
 
@@ -259,10 +303,13 @@ export function updateReadyQueue(
 }
 
 function wipeSkippedBuckets(state: AccumulateState, preSlot: number, newSlot: number) {
-  // 3) blank out any buckets that were skipped between slots 
-  const newIdx = newSlot % EPOCH_LENGTH;
+  // 3) blank out any buckets that were skipped between slots.
+  // GP 12.34: ω′_{m−i} ≡ [] for 1 ≤ i < (τ′ − τ). The bound is the TRUE slot gap,
+  // not the modular one — once a full epoch elapses every prior bucket is stale, so
+  // cap at EPOCH_LENGTH (a modular delta would collapse to 0 when τ and τ′ share an
+  // epoch index across one or more whole epochs, leaving stale buckets uncleared).
   const oldIdx = preSlot % EPOCH_LENGTH;
-  const delta = (newIdx - oldIdx + EPOCH_LENGTH) % EPOCH_LENGTH;
+  const delta = Math.min(Math.max(newSlot - preSlot, 0), EPOCH_LENGTH);
 
   // we wipe out the buckets that were skipped
   for (let i = 1; i <= delta; i++) {

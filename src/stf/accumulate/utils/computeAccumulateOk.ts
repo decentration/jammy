@@ -18,7 +18,6 @@ function computeBinaryMerkleRoot(input: Uint8Array[]): Uint8Array {
     const mid = Math.ceil(items.length / 2);
     const left = merkleRecurse(items.slice(0, mid));
     const right = merkleRecurse(items.slice(mid));
-    // concat "node" + left + right and hash with keccak
     const nodePrefix = new Uint8Array([110, 111, 100, 101]); // "node"
     const combined = new Uint8Array(4 + left.length + right.length);
     combined.set(nodePrefix, 0);
@@ -30,16 +29,17 @@ function computeBinaryMerkleRoot(input: Uint8Array[]): Uint8Array {
   return merkleRecurse(input);
 }
 
-/** Compute accumulate STF output `ok` from collected yielded roots.
- * Per GP 12.15: ok = binary merkle root of sorted [(E4(sid) || root32)]
+/** Compute accumulate STF output `ok` from the collected accumulation-output pairings.
+ * Per GP 12.15: ok = binary merkle root of sorted [(E4(sid) || root32)].
+ * Takes θ pairs (GP 12.17 B) — a service may appear more than once (one pair per ∆1 invocation).
  */
-export function computeAccumulateOk(yieldedByService: Map<number, Uint8Array>): Uint8Array {
-  if (yieldedByService.size === 0) {
+export function computeAccumulateOk(yieldedPairs: [number, Uint8Array][]): Uint8Array {
+  if (yieldedPairs.length === 0) {
     return new Uint8Array(32);
   }
 
-  // Sort by serviceId and build input array
-  const sorted = Array.from(yieldedByService.entries()).sort(([a], [b]) => a - b);
+  // Sort by serviceId (stable: same-service pairs keep their canonical order) and build input array
+  const sorted = [...yieldedPairs].sort(([a], [b]) => a - b);
   const inputs = sorted.map(([sid, root]) => {
     const item = new Uint8Array(4 + 32);
     item[0] = sid & 0xff;
