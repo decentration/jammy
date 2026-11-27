@@ -6,14 +6,15 @@
  * @param opcodeBits - Boolean array where each entry indicates whether the byte is an opcode (`true`) or an operand (`false`).
  */
 export function skip(pc: number, opcodeBits: boolean[]): number {
-  const paddedBits = opcodeBits.concat(new Array(24).fill(true)); // Padding with 1s ensures we always find an opcode within 24 steps
+  // Bytes past the end of the bitmask are treated as opcodes (the spec pads with 1s),
+  // so an out-of-range index counts as "found". Inline bounds-check avoids allocating
+  // a padded copy of the whole bitmask on every instruction (hot path).
+  const n = opcodeBits.length;
   for (let j = 0; j < 24; j++) {
-    
-    if (paddedBits[pc + 1 + j]) {
-      return j; // Found next opcode, return distance
+    const idx = pc + 1 + j;
+    if (idx >= n || opcodeBits[idx]) {
+      return j; // Found next opcode (or ran past the end), return distance
     }
   }
-
-
-  return 24; // cap it at 24 
+  return 24; // cap it at 24
 }
