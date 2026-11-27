@@ -60,7 +60,7 @@ export function aggregator(ringKeys: string | string[], ringSize: number, srsPat
     : ringKeys.join("");
 
   try {
-    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeysStr, "utf-8"));
+    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeysStr + "\0", "utf-8"));
     const srsPathBuf  = new Uint8Array(Buffer.from(srsPath + "\0", "utf8"));
     const outLenBuf = new Int32Array(1);
 
@@ -105,7 +105,7 @@ export function ringVrfSign(
 ): Uint8Array {
   // 1) Convert strings => null-terminated buffers
   const secretBuf   = new Uint8Array(Buffer.from(secretHex + "\0", "utf-8"));
-  const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys, "utf-8"));
+  const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys + "\0", "utf-8"));
   const srsBuf      = new Uint8Array(Buffer.from(srsPath + "\0", "utf-8"));
 
   const outLenBuf = new Int32Array(1);
@@ -143,7 +143,7 @@ export function ringVrfVerify(
   signature: Uint8Array
 ): { ok: boolean; vrfOutput: Uint8Array } {
   try {
-    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys, "utf-8"));
+    const ringKeysBuf = new Uint8Array(Buffer.from(ringKeys + "\0", "utf-8"));
     const srsBuf      = new Uint8Array(Buffer.from(srsPath + "\0", "utf-8"));
     const outVrfBuf = new Uint8Array(32);
     const ret = symbols.ring_vrf_ffi_verify(
