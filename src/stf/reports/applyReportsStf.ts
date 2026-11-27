@@ -152,6 +152,16 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
       };
     }
 
+    // GP 11.2/11.23: a work-report carries 1..I work results (r_d ∈ ⟦L⟧_{1:I}).
+    // Reject empty results before signature verification — the report codec
+    // cannot encode a zero-result report and would throw.
+    if (!report.results || report.results.length === 0) {
+      return {
+        output: { err: ErrorCode.MISSING_WORK_RESULTS },
+        postState: preState,
+      };
+    }
+
     // i) For each prerequisite p => if p not in newPackages or chain => fail
     for (const prereqHashRaw of guarantee.report.context.prerequisites) {
       const prereqHash = toHex(prereqHashRaw);
