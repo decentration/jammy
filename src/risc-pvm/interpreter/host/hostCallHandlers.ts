@@ -31,37 +31,24 @@ import { forgetHandler } from "./handlers/accumulate/forgetHandler";
 import { solicitHandler } from "./handlers/accumulate/solicitHandler";
 import { provideHandler } from "./handlers/accumulate/provideHandler";
 
-// GAS (ΩG) - selector 0 
+// GAS (ΩG) - selector 0
 const gasHandler: HostCallHandler = (state, id, env) => {
 
   if (id !== OK) {
     return { state, ok: false };
   }
 
-  if (state.gas < GAS_HOST_CALL) {
-    return {
-      state: { ...state, exit: { type: ExitReasonType.OutOfGas } },
-      ok: true,
-    };
-  }
-
+  // GP B.15: OOG only if ϱ < g PRE-charge — the dispatcher already checked and deducted
+  // the 10-gas fee. Re-checking the POST-charge balance here made pre-call gas ∈ [10,20)
+  // spuriously OOG.
   const registers = state.registers.slice();
-  registers[7] = BigInt(state.gas); // B.17 / B.18
+  registers[7] = BigInt(state.gas); // B.16: φ′7 = ϱ′ (post-charge remaining gas)
 
   return { state: { ...state, registers }, ok: true };
 };
 
 // Default "unknown selector" - B.17: just set r7 = WHAT and continue
-// Add explicit OOG check before returning WHAT
 const unknownHandler: HostCallHandler = (state, id, env) => {
-  // Check for OOG before processing
-  if (state.gas < GAS_HOST_CALL) {
-    return {
-      state: { ...state, exit: { type: ExitReasonType.OutOfGas } },
-      ok: true,
-    };
-  }
-
   const registers = state.registers.slice();
   registers[7] = WHAT; // B.17 / B.18 - unknown selector, set WHAT and continue
   return {
@@ -91,6 +78,7 @@ const logHandler: HostCallHandler = (state, id, env) => {
   const length = hasNewAbi ? r11 : r9;
 
   if (process.env.JAM_DEBUG_HOST === "1") {
+    const svc = env.acc?.allocator?.env?.currentServiceId;
     if (source > 0 && length > 0 && length < 1024) {
       const want = Math.min(length, 256);
       const rb = readBytes(state, source, want);
@@ -98,13 +86,13 @@ const logHandler: HostCallHandler = (state, id, env) => {
       if (LOG_DBG) {
         try {
           const text = new TextDecoder().decode(bytes);
-          console.log(`[host:log] target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length} msg="${text.replace(/\u0000/g, '')}"`);
+          console.log(`[host:log] svc=${svc} target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length} msg="${text.replace(/\u0000/g, '')}"`);
         } catch {
-          console.log(`[host:log] target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length}`);
+          console.log(`[host:log] svc=${svc} target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length}`);
         }
       }
     } else if (LOG_DBG) {
-      console.log(`[host:log] target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length}`);
+      console.log(`[host:log] svc=${svc} target=0x${target.toString(16)} source=0x${source.toString(16)} len=${length}`);
     }
   }
 
@@ -166,7 +154,13 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
 
   const selector = Number(state.exit.id);
   const handlerName = HOST_CALL_NAMES[selector] ?? "unknown";
-  const isKnown = selector in HostCallHandlers;
+  // GP B.13/B.14: in-set only if the selector belongs to this invocation's dispatch
+  // set F. Refine-only (6-13) is out-of-set during accumulate; accumulate-only
+  // (14-26) is out-of-set during refine. log (100) is global; <6 are general.
+  const scopedOut =
+    (env.hostMode === "accumulate" && selector >= 6 && selector <= 13) ||
+    (env.hostMode === "refine" && selector >= 14 && selector <= 26);
+  const isKnown = (selector in HostCallHandlers) && !scopedOut;
   const DBG = process.env.JAM_DEBUG_HOST === "1";
   const TRACE_LOCK_HOST =
     process.env.JAM_TRACE_POSTLOCK_HOST === "1" && state.pc >= 17225;
@@ -186,14 +180,23 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
   const r11 = state.registers[11];
   const r12 = state.registers[12];
 
-  if (DBG || TRACE_LOCK_HOST) {
-    console.log(`[host:in] sel=${selector} (${handlerName}) known=${isKnown} pc=${state.pc} gas=${state.gas}`);
-    console.log(`[host:in]   r7=0x${r7.toString(16)} r8=0x${r8.toString(16)} r9=0x${r9.toString(16)} r10=0x${r10.toString(16)}`);
-    console.log(`[host:in]   r11=0x${r11.toString(16)} r12=0x${r12.toString(16)}`);
+  const TRACE_HC = process.env.JAM_TRACE_HC === "1";
+  // Attribute the trace to the current accumulating service so interleaved per-service
+  // host-call sequences (the fuzzy-service instruction loop) can be untangled.
+  const curSvc = env.acc?.allocator?.env?.currentServiceId;
+  if (DBG || TRACE_LOCK_HOST || TRACE_HC) {
+    console.log(`[host:in] svc=${curSvc} sel=${selector} (${handlerName}) known=${isKnown} pc=${state.pc} gas=${state.gas}`);
+    if (DBG || TRACE_LOCK_HOST) {
+      console.log(`[host:in]   r7=0x${r7.toString(16)} r8=0x${r8.toString(16)} r9=0x${r9.toString(16)} r10=0x${r10.toString(16)}`);
+      console.log(`[host:in]   r11=0x${r11.toString(16)} r12=0x${r12.toString(16)}`);
+    }
   }
 
 
-  const handler = HostCallHandlers[selector] ?? unknownHandler;
+  // Out-of-set selectors (scopedOut, computed above) fall through to the "otherwise"
+  // case of F → unknownHandler sets r7 = WHAT. Without a hostMode set, nothing is
+  // scoped out (legacy/unit-test callers, inner machines).
+  const handler = scopedOut ? unknownHandler : (HostCallHandlers[selector] ?? unknownHandler);
   const { state: s1, ok } = handler(state, BigInt(selector), env);
 
   // output logging
@@ -202,9 +205,11 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
   const r8Out = s1.registers[8];
   const r6Out = s1.registers[6];
 
-  if (DBG || TRACE_LOCK_HOST) {
-    console.log(`[host:out] sel=${selector} (${handlerName}) ok=${ok} exit=${exitType}`);
-    console.log(`[host:out]   r6=0x${r6Out.toString(16)} r7=0x${r7Out.toString(16)} r8=0x${r8Out.toString(16)}`);
+  if (DBG || TRACE_LOCK_HOST || TRACE_HC) {
+    console.log(`[host:out] sel=${selector} (${handlerName}) ok=${ok} exit=${exitType} r7=0x${r7Out.toString(16)}`);
+    if (DBG || TRACE_LOCK_HOST) {
+      console.log(`[host:out]   r6=0x${r6Out.toString(16)} r7=0x${r7Out.toString(16)} r8=0x${r8Out.toString(16)}`);
+    }
   }
 
   // Check for special return values
@@ -215,11 +220,17 @@ export function dispatchHostCall(state: InterpreterState, env: HostEnvInterface)
   }
 
 
-  // Advance PC past ecalli instruction using bitmask-based length from exit.detail.
-  // The fallthrough 0x01 byte (if present) is a separate instruction that the
-  // PVM loop will execute naturally, charging 1 gas via executeSingleStep.
+  // Advance PC past ecalli instruction.
+  // Per GP A.5.2: ecalli skip length from bitmask determines instruction size.
+  // The host call dispatch uses the bitmask-based length stored in exit.detail.
   const ecalliLength = typeof state.exit?.detail === 'number' ? state.exit.detail : 3;
   const newPc = s1.pc + ecalliLength;
+
+  // If the handler returned a page fault, DON'T advance PC — the ecalli needs
+  // to be retried after the page is mapped. GP B.12: page faults retry from same PC.
+  if (s1.exit?.type === ExitReasonType.PageFault) {
+    return s1; // PC stays at ecalli, gas already charged
+  }
 
   const s2 = {
     ...s1,

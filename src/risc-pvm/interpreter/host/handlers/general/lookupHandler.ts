@@ -14,7 +14,7 @@ export const lookupHandler: HostCallHandler = (s, _id, env) => {
   let len      = Number(s.registers[11]); // number of  bytes to copy from the preimage
 
   const { bytes: hashBytes, state: s1 } = readBytes(s, hOff, 32);
-  if (!hashBytes) return { state: { ...s, exit:{ type: ExitReasonType.Panic } }, ok: true };
+  if (!hashBytes) return { state: s1, ok: true }; // propagate page fault
   
   const xsId   = env.acc?.allocator?.env?.currentServiceId;
   const target = (req === WILDCARD ? xsId : req);
@@ -33,10 +33,14 @@ export const lookupHandler: HostCallHandler = (s, _id, env) => {
   }
 
   if (!accountExists) return finish(s1, NONE);  // if a is missing then NONE
-  
-  const value = env.lookupPreimage?.(hashBytes);
-  if (!value) return finish(s1, NONE); // if ap[...] is missing then NONE
 
+  let value = env.lookupPreimage?.(hashBytes, target === undefined ? undefined : BigInt(target));
+  if (!value) return finish(s1, NONE); // if ap[...] is missing then NONE
+  if (!(value instanceof Uint8Array)) value = new Uint8Array(value);
+
+  if (process.env.JAM_DEBUG_LOOKUP === "1") {
+    console.log(`[lookup] pc=${s.pc} req=${req === WILDCARD ? "WILD" : req} dest=0x${dest.toString(16)} fOff=${fOff} len=${len} vLen=${value.length}`);
+  }
   const vLength = value.length;
   const f  = Math.min(fOff, vLength);
   // B.8: copy min(fz, |v| - fo) bytes. When fz=0, query-only (no copy).
@@ -46,7 +50,7 @@ export const lookupHandler: HostCallHandler = (s, _id, env) => {
   let s2 = s1;
   if (copyLen > 0) {
     s2 = writeBytes(s1, dest, slice);
-    if (s2.exit?.type === ExitReasonType.PageFault) return { state: { ...s1, exit:{ type: ExitReasonType.Panic } }, ok: true };
+    if (s2.exit?.type === ExitReasonType.PageFault) return { state: s2, ok: true }; // propagate page fault
   }
 
   const regs = s2.registers.slice();

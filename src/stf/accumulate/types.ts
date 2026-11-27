@@ -1,7 +1,7 @@
 import { Bytes, Codec, u32 } from "scale-ts";
 import { Gas, OpaqueHash, Report, ServicesStatisticsMapEntry } from "../../types";
 import { Entropy } from "../reports/types";
-import { ServiceInfo } from "../types";
+import { ServiceInfo, ValidatorInfo } from "../types";
 
 export type ServiceId = number; // u32
 export type AccountId = number; // u32
@@ -30,6 +30,7 @@ export interface AccumulateState {
     privileges: Privileges,
     statistics: ServicesStatistics,
     accounts: Accounts,
+    validatorQueue?: ValidatorInfo[],  // ι — threaded through so ΩD designate can set it
 }
 
 export type AssignArray = ServiceId[]; // must be of fixed size cores count. 
@@ -156,6 +157,7 @@ export interface AccumulateEphemeral {
     itemCount?: number;              // Number of work items processed in this batch
     hostCallCount?: number;          // Number of host calls for g=10 overhead (B.5)
     newTransfers?: NewTransfer[];
+    providedPreimages?: Array<{ target: number; blob: Uint8Array }>; // ΩP provides (GP 12.34-12.39)
     newServices?: NewService[];
     codeUpgrades?: CodeUpgrade[];
     selfTerminated?: boolean;
@@ -168,8 +170,14 @@ export interface AccumulateEphemeral {
     storageValueBytesDelta?: number; // Net change in storage value bytes (positive = growth)
     thresholdBalanceDelta?: bigint;  // 9.8 for protocol overhead
     deletedServices?: number[];      // Service IDs removed via eject
-    stagedAccountUpdates?: Map<number, { balance: bigint }>; // Balance updates from staged accounts
+    // Staged ServiceAccount deltas: balance for existing accounts, plus gasAccumulate/
+    // gasOnTransfer/rootCodeHash (ΩU upgrade) and full account fields for NEW-created ones.
+    stagedAccountUpdates?: Map<number, { balance: bigint; gasAccumulate?: bigint; gasOnTransfer?: bigint; rootCodeHash?: bigint; [k: string]: any }>;
     accumulationOutput?: Uint8Array;  // 32-byte hash yielded by yield() host call (GP B.14)
+    designateResult?: Uint8Array;     // ΩD designate raw V×336 validator-key payload → ι (GP B)
+    blessResult?: any;                // ΩB bless result {manager,assign,designate,register,alwaysAcc} → χ (GP B.20)
+    assignResult?: { queues: Map<number, Uint8Array>; assigners: Map<number, bigint> }; // ΩA → ϕ′[c] + χ′A[c] (GP 12.19)
+    ledgerMutations?: Array<{ hash: Uint8Array; z: number; value: Uint8Array | null; op: string }>; // SOLICIT/FORGET a_l deltas
 }
 
 

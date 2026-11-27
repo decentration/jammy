@@ -53,7 +53,7 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
   if (l > 0) {
     const next = writeBytes(s, dest, v.subarray(f, f + l));
     if (next.exit?.type === ExitReasonType.PageFault) {
-      return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
+      return { state: next, ok: true }; // propagate page fault
     }
     s1 = next;
   }

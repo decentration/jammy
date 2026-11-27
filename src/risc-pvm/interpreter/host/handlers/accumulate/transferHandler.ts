@@ -1,7 +1,8 @@
 import { readBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { WHO, LOW, SVC_ID, CASH, OK, WT } from "../../consts";
-import { finish } from "../../helpers";
+import { computeThresholdBalance, finish } from "../../helpers";
 import { AccEnv, HostCallHandler } from "../../types";
 import { getMergedXs, getStagedOnly, stageAccount } from "./helpers";
 
@@ -22,9 +23,18 @@ export const transferHandler: HostCallHandler = (s, _id, env) => {
   // we do not charge base gas here - that would double-count it.
   let sCharged = s;
 
+  // GP ΩT (eq 11455-11490): t = (…, m = µ[o…o+WT], …) if N[o…o+WT] ⊆ Vµ, else ∇; and
+  // `if t = ∇ → (☇)`. I.e. if the memo region is NOT accessible memory, the transfer
+  // PANICS (exceptional exit) — this is checked BEFORE dest/gas/balance. The guest's
+  // transfer self-tests pass deliberately out-of-bounds memo pointers to assert this.
+  // We must hard-fault here, not lazily map the page and continue.
+  if (checkAccess(s.context!.pageTable, off, WT, false) !== undefined) {
+    return { state: { ...sCharged, exit: { type: ExitReasonType.Panic, detail: "transfer-memo-oob" } }, ok: true };
+  }
+
   const { bytes: memo, state: sAfterRead } = readBytes(sCharged, off, WT);
   if (!memo) {
-    return { state: { ...sCharged, exit: { type: ExitReasonType.Panic } }, ok: true };
+    return { state: sAfterRead, ok: true }; // propagate page fault from readBytes
   }
   sCharged = sAfterRead;
 
@@ -49,14 +59,18 @@ export const transferHandler: HostCallHandler = (s, _id, env) => {
   const xs = getMergedXs(env);
   if (!xs) return finish(sCharged, WHO);
 
-  // Balance check: xs.balance - amount >= threshold
-  const threshold = xs.threshold ?? 0n;
-  if (amount < threshold) {
-    return finish(sCharged, CASH);
-  }
+  // GP ΩT (graypaper-0.7.2 L11479/L11503): b = (xs)_b − a; CASH iff b < (xs)_t, where (xs)_t is the
+  // PAYER's OWN footprint-derived threshold (GP 9.8: max(0, BS + BI·a_i + BL·a_o − a_f)) — NOT 0 and
+  // NOT the activation fee. The prior `xs.threshold ?? 0n` was always 0n on the accumulate path
+  // (committed services never carry a .threshold field), so CASH only fired when the payer would go
+  // negative — GP-under-gating. Same bug class as ΩN (newHandler). BS already encodes the existential
+  // minimum, so the separate activation-fee check below is subsumed and removed.
+  const threshold = computeThresholdBalance(xs);
   const newBal = xs.balance - amount;
-  const existential = env.activationFee ?? 0n;
-  if (newBal < existential) {
+  if (process.env.JAM_DEBUG_XFER === "1") {
+    console.log(`[XFER] from=${xsId} to=${destId} amount=${amount} bal=${xs.balance} newBal=${newBal} threshold=${threshold} -> ${newBal < threshold ? "CASH(newBal<(xs)_t)" : "OK"}`);
+  }
+  if (newBal < threshold) {
     return finish(sCharged, CASH);
   }
 

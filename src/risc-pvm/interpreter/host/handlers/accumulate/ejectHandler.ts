@@ -1,4 +1,5 @@
 import { readBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { HASH_BYTES, SVC_ID, WHO, HUH, OK, D } from "../../consts";
 import { finish, readU64LE } from "../../helpers";
@@ -33,9 +34,14 @@ export const ejectHandler: HostCallHandler = (s, _id, env) => {
   const ejectId = BigInt.asUintN(64, s.registers[7]); // d — candidate service ID
   const off = Number(s.registers[8]);                 // o — pointer to 32-byte hash h
 
-  // DERIVED: h = µ[o..o+32]
+  // DERIVED: h = µ[o..o+32]. GP: h = ∇ → PANIC if the region ⊄ Vµ (inaccessible memory).
+  // Check accessibility BEFORE reading — an OOB pointer must hard-fault (☇ → collapse-C),
+  // not be lazily mapped to a zero page (same class as the transfer-memo / LowMemCheck fixes).
+  if (checkAccess(s.context!.pageTable, off, HASH_BYTES, false) !== undefined) {
+    return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "eject-hash-oob" } }, ok: true };
+  }
   const { bytes: h, state: s1 } = readBytes(s, off, HASH_BYTES);
-  if (!h) return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
+  if (!h) return { state: s1, ok: true }; // propagate page fault from readBytes
 
   const xe = env.acc?.allocator?.env!;
   const currentServiceId = xe.currentServiceId ?? SVC_ID;
@@ -76,13 +82,19 @@ export const ejectHandler: HostCallHandler = (s, _id, env) => {
   // GATE: (h,l) ∉ dl -> HUH — preimage must exist in lookup
   const hHex = Buffer.from(h).toString("hex");
   const tuple = dService.ledger?.get(hHex)?.get(l);
-  if (!tuple || tuple.length < 16) return finish(s1, HUH);
+  // GP B.7 OK gate is a pattern match: d_l[h,l] = [x,y] — EXACTLY a 2-element timeslot list
+  // (2×8 = 16 bytes). A 1-element [x] (available) or 3-element [x,y,z] (forgotten then
+  // re-made-available, GP 9.5) does NOT match [x,y] → falls to the final `otherwise → HUH`.
+  // (Was `< 16`, which let a 24-byte [x,y,z] through to the OK path and wrongly ejected a
+  // service whose preimage is currently available.)
+  if (!tuple || tuple.length !== 16) return finish(s1, HUH);
 
   // GATE: dl[h,l] = [x,y], y < t − D -> OK, otherwise -> HUH
-  // GP uses unsigned modular arithmetic: when t < D, (t - D) wraps to a large positive value
+  // GP arithmetic is over naturals: for t < D the condition y < t − D is unsatisfiable
+  // (matches forget's signed reading; the old u32 wrap made it true for ANY y in slots < D).
   const y = readU64LE(tuple, 8);
   const t = env.now?.() ?? 0n;
-  if (!(y < BigInt.asUintN(32, t - EJECT_DELAY))) return finish(s1, HUH);
+  if (!(t >= EJECT_DELAY && y < t - EJECT_DELAY)) return finish(s1, HUH);
 
   // EFFECT: s' = xs except s'_b = (xs)_b + d_b
   const newXs: ServiceAccount = { ...xs, balance: xs.balance + dService.balance };

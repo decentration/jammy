@@ -13,7 +13,8 @@ export type FetchVector =
   | "imports" // i - array of blobs for imports
   | "programBlob" // p - the whole work-package blob
   | "workItems" // x - list of work item records
-  | "authoriserTrace" // o - validator authorisation trace 
+  | "authoriserTrace" // o - validator authorisation trace
+  | "transfers" // t - deferred transfers (on_transfer / Ψ_T)
 
 export enum FetchSel {
   Config = 0, // c
@@ -33,8 +34,8 @@ export enum FetchSel {
 
   AuthTraceSer = 14, // E(<pointer to>o)
   AuthTraceElem = 15, // E(o[w11])
-  // TransfersSer = 16,   // E(<pointer to>t)
-  // TransfersElem = 17,  // E(t[w11])
+  TransfersSer = 16,   // E(<pointer to>t) — on_transfer: full deferred-transfer list
+  TransfersElem = 17,  // E(t[w11]) — on_transfer: one transfer by index
 }
 
 export const fetchVecSelectorMap: Record<number, FetchVector | undefined> = {
@@ -59,8 +60,8 @@ export const fetchVecSelectorMap: Record<number, FetchVector | undefined> = {
   [FetchSel.AuthTraceSer]: "authoriserTrace",
   [FetchSel.AuthTraceElem]: "authoriserTrace",
 
-  // [FetchSel.TransfersSer]: "transferList",
-  // [FetchSel.TransfersElem]: "transferList",
+  [FetchSel.TransfersSer]: "transfers",
+  // TransfersElem (17) is handled with indexed access in the fetch handler, like WorkItemsElem.
 };
 
 // Host environment interface for the interpreter.
@@ -149,8 +150,11 @@ export type DesignationMap = Map<number, ServiceId>;
 export interface AccEnv {
   // xe
   deltas: Map<bigint, any>; // (xe.d) — mutable staging (service mutations this block)
-  currentServiceId?: bigint; // (xe.m) – the payer / current service
-  root?: bigint; // (xe.r) – root code-hash for the current service
+  currentServiceId?: bigint; // xs – the current service
+  root?: bigint; // (xe.r) χR – registrar privilege (may claim protected service indices, GP ΩN)
+  managerId?: bigint; // (xe.m) χM – manager privilege (bless; gates ΩN f≠0 creates)
+  designatorId?: bigint; // (xe.v) χV – designate privilege (gates ΩD)
+  assignersByCore?: bigint[]; // (xe.a) χA – per-core assign privilege (gates ΩA)
 
   deleted?: Set<ServiceId>; // services deleted during this block
 

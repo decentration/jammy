@@ -18,7 +18,12 @@ export function executeProgram(opts: ExecOpts): InterpreterState {
   }
 
 
-  const { init } = prepareProgram(opts.programBlob, opts.memSize ?? (1 << 20), opts.args ?? new Uint8Array());
+  let init: any;
+  try {
+    ({ init } = prepareProgram(opts.programBlob, opts.memSize ?? (1 << 20), opts.args ?? new Uint8Array()));
+  } catch (e: any) {
+    throw new Error(`prepareProgram failed: ${e.message}`);
+  }
   const code = preferCache(opts.codeHash, init.code, opts.preferCachedCode ?? true);
 
   return runBlob(code, opts.initialGas, {

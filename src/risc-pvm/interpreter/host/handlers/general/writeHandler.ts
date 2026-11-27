@@ -3,7 +3,7 @@ import { ExitReasonType } from "../../../types";
 import { NONE, WHO, FULL, BI, BL, BS } from "../../consts";
 import { computeThresholdAfterWrite, finish, computeThresholdBalance } from "../../helpers";
 import { HostCallHandler, ServiceAccount } from "../../types";
-import { IO_BASE } from "../../../memory";
+import { IO_BASE, checkAccess } from "../../../memory";
 import { coerceU64 } from "../../../../../codecs";
 import { getMergedXs } from "../accumulate/helpers";
 
@@ -21,14 +21,22 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
     console.log(`[host-write] kOff=${kOff} kLen=${kLen} vOff=${vOff} vLen=${vLen} r0=${s.registers[0]} r5=${s.registers[5]} pc=${s.pc}`);
   }
 
+  // GP ΩW: key µ[kO..kO+kZ] and value µ[vO..vO+vZ] read if ⊆ Vµ else ∇; k=∇ ∨ v=∇ → ☇.
+  // An OOB key/value pointer must hard-fault, not be lazily mapped (transfer-memo class).
+  if (checkAccess(s.context!.pageTable, kOff, kLen, false) !== undefined ||
+      (vLen > 0 && checkAccess(s.context!.pageTable, vOff, vLen, false) !== undefined)) {
+    return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "write-ptr-oob" } }, ok: true };
+  }
+
   const { bytes: keyBytes, state: s1 } = readBytes(s, kOff, kLen);
-  if (!keyBytes) return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
+  if (!keyBytes) return { state: s1, ok: true }; // propagate page fault
 
   const keyHex = Buffer.from(keyBytes).toString("hex");
 
   // Get previous value (if exists)
   const prev = env.getStorage?.(keyBytes);
   const prevLen = prev ? coerceU64(prev.length) : NONE;
+
 
   // Delete case (vLen = 0) - no threshold check needed (reduces footprint)
   if (vLen === 0) {
@@ -39,8 +47,7 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
   // Read the new value
   const r = readBytes(s1, vOff, vLen);
   if (!r.bytes) {
-    // value bytes OOB => Panic (A.8–A.9; ΩW)
-    return { state: { ...r.state, exit: { type: ExitReasonType.Panic } }, ok: true };
+    return { state: r.state, ok: true }; // propagate page fault
   }
 
   const xsId = env.acc?.allocator?.env?.currentServiceId;
@@ -61,6 +68,10 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
     }
   }
 
+
+  if (process.env.JAM_DEBUG_WRITE === "1") {
+    console.log(`[WRITE] svc=${xsId} keyLen=${kLen} key=${keyHex} vOff=0x${vOff.toString(16)} vLen=${vLen} val=${Buffer.from(r.bytes).toString("hex").slice(0,80)}`);
+  }
 
   env.putStorage?.(keyBytes, r.bytes);
   return finish(r.state, prevLen);

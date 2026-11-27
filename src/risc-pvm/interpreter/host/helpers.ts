@@ -1,10 +1,12 @@
 import { u32, u64 } from "scale-ts";
 import { fromLE, toLE } from "../instructions/helpers";
 import { InterpreterState } from "../types";
-import { BI, BL, BS, BYTES_PER_SLOT, C, CORES_SIZE, D, E, F, GA, GI, GR, GT, H, HUH, I, INFO_BYTES, J, K, L, N, O, P, Q, R, RING_SPAN, RING_START, S, STEP, T, U, V, WA, WB, WC, WE, WG, WM, WP, WR, WT, WX, Y, ZA, ZI, ZP, ZZ } from "./consts";
+import { BI, BL, BS, BYTES_PER_SLOT, C, CORES_SIZE, D, E, F, GA, GI, GR, GT, H, HUH, I, INFO_BYTES, J, K, L, N, O, P, Q, R, RING_ADVANCE, RING_SPAN, RING_START, S, T, U, V, WA, WB, WC, WE, WG, WM, WP, WR, WT, WX, Y, ZA, ZI, ZP, ZZ } from "./consts";
+import { hash as blake2bHash } from "../../../utils/crypto";
 import { AccEnv, AccumulateContext, DesignationEntry, DesignationMap, FetchVector, ServiceAccount, ServiceId } from "./types";
 import { HostEnvInterface } from "./hostEnvInterface";
 import { coerceU64 } from "../../../codecs";
+import { encodeProtocolInt } from "../../../codecs/IntegerCodec";
 
 
 // // ΩY fetch vector selector map 
@@ -174,33 +176,51 @@ export function checkpointAcc(env: { acc: AccumulateContext }) {
 }
 
 
-export function nextIdInRing(current: bigint): bigint {
-
-  const off = (current - RING_START + RING_SPAN) % RING_SPAN;
-  return RING_START + ((off + STEP) % RING_SPAN);
+// GP B.10: Compute initial allocator index from hash of (serviceId, entropy, timeslot)
+// i = check((E4⁻¹(H(E(s, η'₀, H_T))) mod (2³² − S − 2⁸)) + S)
+// E(s, η'₀, H_T) per GP C.3-C.5: E(s) ⌢ E(η'₀) ⌢ E(H_T)
+// where E(natural) = protocol integer, E(blob) = identity
+export function computeInitialAllocIndex(serviceId: number, entropy: Uint8Array, timeslot: number): bigint {
+  const encS = encodeProtocolInt(serviceId);    // protocol int encoding of service index
+  const encT = encodeProtocolInt(timeslot);      // protocol int encoding of timeslot
+  // Concatenate: E(s) ⌢ η'₀ ⌢ E(H_T)
+  const buf = new Uint8Array(encS.length + 32 + encT.length);
+  buf.set(encS, 0);
+  buf.set(entropy.subarray(0, 32), encS.length);
+  buf.set(encT, encS.length + 32);
+  const h = blake2bHash(buf);
+  // E4⁻¹ of first 4 bytes = u32 LE
+  const raw = new DataView(h.buffer, h.byteOffset).getUint32(0, true);
+  const candidate = (BigInt(raw) % RING_SPAN) + RING_START;
+  if (process.env.JAM_DEBUG_ALLOC === "1") {
+    console.log(`[alloc:init] svc=${serviceId} slot=${timeslot} eta0=${Buffer.from(entropy.subarray(0, 32)).toString("hex")} hash=${Buffer.from(h.subarray(0, 4)).toString("hex")} candidate=0x${candidate.toString(16)}`);
+  }
+  return candidate;
 }
 
-// export function checkAlloc(env: HostEnvInterface, i: bigint): bigint {
-//   let candidate = i;
-//   while (
-//     env.acc.allocator.env.deltas.has(candidate) ||
-//     (env.hasService?.(candidate) ?? false) ||
-//     env.acc.allocator.env.deleted?.has(candidate)
-//   ) {
-//     candidate = nextIdInRing(candidate);
-//   }
-//   return candidate;
-// }
+// GP B.12 ΩN: Advance allocator by 42 positions in the ring after allocation
+// i* = check(S + (xi − S + 42) mod (2³² − S − 2⁸))
+export function advanceAllocator(xi: bigint): bigint {
+  return RING_START + ((xi - RING_START + RING_ADVANCE) % RING_SPAN);
+}
 
+// GP B.14: check — find first free index, stepping by +1
+// check(i) = i if i ∉ K(e_d), else check(next)
+// K(e_d) = keys of the service dictionary (committed + staged, minus deleted)
 export function checkAlloc(env: HostEnvInterface, i: bigint): bigint {
   let candidate = i;
   const xe = env.acc?.allocator?.env as any;
-  for (; ;) { // loop until we find a free candidate
+  let iterations = 0;
+  for (; ;) {
     const staged = xe?.deltas?.has?.(candidate) ?? false;
     const live = env.hasService?.(candidate) ?? false;
     const deleted = xe?.deleted?.has?.(candidate) ?? false;
-    if (!staged && !live && !deleted) return candidate;
-    candidate = nextIdInRing(candidate);
+    // Slot is occupied if staged (newly created) OR (committed AND not ejected)
+    const occupied = staged || (live && !deleted);
+    if (!occupied) return candidate;
+    // Step by +1 per GP B.14: (i − S + 1) mod (2³² − 2⁸ − S) + S
+    candidate = RING_START + ((candidate - RING_START + 1n) % RING_SPAN);
+    if (++iterations > 100000) throw new Error("checkAlloc: ring full after 100k iterations");
   }
 }
 
@@ -291,6 +311,9 @@ export function hydrateAccEnv(xeLike: Partial<AccEnv> | undefined): AccEnv {
     deleted,
     currentServiceId: xeLike?.currentServiceId,
     root: xeLike?.root,
+    managerId: xeLike?.managerId,
+    designatorId: xeLike?.designatorId,
+    assignersByCore: xeLike?.assignersByCore,
     designations:
       xeLike?.designations instanceof Map ? xeLike.designations : new Map(),
     designationsRaw:
@@ -310,36 +333,34 @@ const PREIMAGE_OVERHEAD = 81n;   //  preimage entry
 const STORAGE_OVERHEAD = 34n;    // storage entry (32-byte key hash + 2 encoding bytes)
 
 export function computeThresholdBalance(xs: ServiceAccount): bigint {
-  const preimageCount = coerceU64(xs.preimages?.size ?? 0);
-  const storageCount = coerceU64(xs.storage?.size ?? 0);
-  const ai = 2n * preimageCount + storageCount;
+  // GP 9.7: θ(a) = BS + BI × |a_s| + a_o - a_f
+  // Start with C2 header values (committed state), then add staged storage delta.
+  const headerItems = BigInt(xs.storageItems ?? 0);
+  const headerOctets = xs.storedOctets ?? 0n;
+  const headerFreeAllowance = xs.freeAllowance ?? 0n;
 
-  // a_o = sum of (81 + blob_len) for preimages + sum of (34 + key_len + value_len) for storage
-  let ao = 0n;
-
-  // Preimage octets: 81 + blob length for each
-  if (xs.preimages) {
-    for (const [_hash, blob] of xs.preimages) {
-      ao += PREIMAGE_OVERHEAD + coerceU64(blob.length);
-    }
-  }
-
-
+  // Count staged storage entries (written during this accumulation)
+  let stagedItems = 0n;
+  let stagedOctets = 0n;
   if (xs.storage) {
     for (const [keyHex, value] of xs.storage) {
-      const keyLen = coerceU64(keyHex.length / 2);
-      const valueLen = coerceU64(value.length);
-      ao += STORAGE_OVERHEAD + keyLen + valueLen;
+      stagedItems += 1n;
+      stagedOctets += STORAGE_OVERHEAD + coerceU64(keyHex.length / 2) + coerceU64(value.length);
     }
   }
 
-  const at = coerceU64(BS) + coerceU64(BI) * ai + coerceU64(BL) * ao;
+  // Total = header (committed) + staged (new writes during accumulation)
+  const totalItems = headerItems + stagedItems;
+  const totalOctets = headerOctets + stagedOctets;
+
+  const at = coerceU64(BS) + coerceU64(BI) * totalItems + totalOctets - headerFreeAllowance;
   return at > 0n ? at : 0n;
 }
 
 /**
  * Compute threshold balance after a proposed storage write.
- * Returns the new a_t if this write were applied.
+ * GP 9.7: θ = BS + BI × items + octets - freeAllowance
+ * Computes the delta from adding/updating this key-value pair.
  */
 export function computeThresholdAfterWrite(
   xs: ServiceAccount,
@@ -347,15 +368,16 @@ export function computeThresholdAfterWrite(
   prevValue: Uint8Array | undefined,
   newValue: Uint8Array
 ): bigint {
-  // Clone the storage map with the proposed write
-  const newStorage = new Map(xs.storage ?? new Map());
-  newStorage.set(keyHex, newValue);
+  const baseThreshold = computeThresholdBalance(xs);
+  const keyLen = BigInt(keyHex.length / 2);
+  const newLen = BigInt(newValue.length);
 
-  // Create a temporary account view with the new storage
-  const projected: ServiceAccount = {
-    ...xs,
-    storage: newStorage,
-  };
-
-  return computeThresholdBalance(projected);
+  if (prevValue) {
+    // Update existing key: only value size changes
+    const oldLen = BigInt(prevValue.length);
+    return baseThreshold + coerceU64(BL) * (newLen - oldLen);
+  } else {
+    // New key: add item count + overhead + key + value
+    return baseThreshold + coerceU64(BI) + coerceU64(BL) * (STORAGE_OVERHEAD + keyLen + newLen);
+  }
 }

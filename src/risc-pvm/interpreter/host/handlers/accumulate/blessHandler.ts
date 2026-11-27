@@ -1,50 +1,85 @@
-import { readBytes } from "../../../instructions/helpers";
 import { ExitReasonType } from "../../../types";
-import { WHO, OK, SVC_ID, BYTES_PER_BLESS_HASH, MAX_BLESS_SELECTOR_SLOTS } from "../../consts";
+import { WHO, OK } from "../../consts";
+import { C, BYTES_PER_BLESS_HASH } from "../../consts";
 import { finish } from "../../helpers";
-import { HostCallHandler, ServiceAccount } from "../../types";
-import { getMergedXs, stageAccount } from "./helpers";
+import { HostCallHandler } from "../../types";
+import { readBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 
-// ΩB – bless  (selector 5)
-// bless handler is used to register a service with a set of selector-hash pairs.
+// ΩB – bless (selector 14) — GP B.19-B.20
+// Sets the privileged service indices and always-accumulate list.
+// let [m, a, v, r, o, n] = φ7...+6
+// m = manager, a = assign memory offset, v = designate, r = register,
+// o = always-acc memory offset, n = always-acc count
 export const blessHandler: HostCallHandler = (state, _id, env) => {
-  const selectorSlot = Number(state.registers[7]); // (m) index into the service method slot
-  const authSlot = Number(state.registers[8]);     // (a) index into the service authorisation slot
-  const versionSlot = Number(state.registers[9]);  // (v) index into the service version slot 
-  const off = Number(state.registers[10]);         // (o) memory offset where the list of service hash pairs starts
-  const len = Number(state.registers[11]);         // (n) the count of how many 12-byte pairs to read
+  const mRaw = BigInt.asUintN(64, state.registers[7]);         // (m) manager service ID
+  const aOff = Number(BigInt.asUintN(32, state.registers[8])); // memory offset for assign array
+  const vRaw = BigInt.asUintN(64, state.registers[9]);         // (v) designate service ID
+  const rRaw = BigInt.asUintN(64, state.registers[10]);        // (r) register service ID
+  const o = Number(BigInt.asUintN(32, state.registers[11]));   // memory offset for always-acc entries
+  const n = Number(BigInt.asUintN(32, state.registers[12]));   // count of always-acc entries
 
-  if (selectorSlot >= MAX_BLESS_SELECTOR_SLOTS || authSlot >= MAX_BLESS_SELECTOR_SLOTS || versionSlot >= MAX_BLESS_SELECTOR_SLOTS) return finish(state, WHO);
-
-  // check if we have enough bytes to read. 
+  // check if we have enough bytes to read.
   // 12 bytes per bless hash, so 8 bytes for the hash and 4 bytes for the selector.
-  const need = BYTES_PER_BLESS_HASH * len;
+  const need = BYTES_PER_BLESS_HASH * n;
 
-  const { bytes, state: s1 } = readBytes(state, off, need); // g, derive
-  if (!bytes) return { state:{ ...state, exit:{ type: ExitReasonType.Panic } }, ok:true };
-
-    // xs required in accumulate context
-    const xsId = env.acc?.allocator?.env?.currentServiceId;
-    if (xsId === undefined) return finish(s1, WHO);
-
-    const cur  = getMergedXs(env) ?? {
-    storage: new Map(), preimages: new Map(), lookupStorage: new Map(),
-    rootCodeHash: 0n, balance: 0n, gasAccumulate: 0n, gasOnTransfer: 0n,
-    cores: new Uint8Array(32 * 8), selectorMap: new Map(),
-  } as ServiceAccount;
-
-  const next: ServiceAccount = { ...cur, selectorMap: new Map(cur.selectorMap) };
-
-  for (let i = 0; i < len; i++) {
-    const base = i * BYTES_PER_BLESS_HASH;
-    const sel  = bytes[base] | (bytes[base+1]<<8) | (bytes[base+2]<<16) | (bytes[base+3]<<24);
-    const hash = bytes.subarray(base + 4, base + 12); // 8 bytes
-    next.selectorMap.set(sel, { authSlot, versionSlot, extCodeHash64: hash });
+  // GP: (☇, …) if {z, a} ∋ ∇ — both memory reads must be ⊆ Vµ, else hard fault (no lazy-map).
+  if (checkAccess(state.context!.pageTable, aOff, 4 * C, false) !== undefined
+      || (n > 0 && checkAccess(state.context!.pageTable, o, need, false) !== undefined)) {
+    return { state: { ...state, exit: { type: ExitReasonType.Panic, detail: "bless-payload-oob" } }, ok: true };
   }
 
-  // stage into (xe).d 
-  stageAccount(env, xsId, next);
-  
-  return finish(s1, OK);
-};
+  // GP B.20: Read assign array — C service IDs (4 bytes each) from memory at offset a
+  // let a = E4⁻¹(µ[a..a+4C])  if N[a..a+4C] ⊆ Vµ
+  const assignBytes = readBytes(state, aOff, 4 * C);
+  if (!assignBytes.bytes) {
+    // Page fault reading assign array → propagate
+    return { state: assignBytes.state, ok: true };
+  }
+  const assign: number[] = [];
+  for (let i = 0; i < C; i++) {
+    const dv = new DataView(assignBytes.bytes.buffer, assignBytes.bytes.byteOffset + i * 4, 4);
+    assign.push(dv.getUint32(0, true)); // u32 LE
+  }
 
+  // GP B.20: Read always-accumulate entries — n entries of 12 bytes each from memory at offset o
+  // let z = { (s ↦ g) where E4(s)⌢E8(g) = µ[o+12i..+12] | i ∈ Nn }
+  const alwaysAcc: { id: number; gas: bigint }[] = [];
+  if (n > 0) {
+    const zBytes = readBytes(state, o, need);
+    if (!zBytes.bytes) {
+      // Page fault reading always-acc entries → propagate
+      return { state: zBytes.state, ok: true };
+    }
+    for (let i = 0; i < n; i++) {
+      const base = i * BYTES_PER_BLESS_HASH;
+      const dv = new DataView(zBytes.bytes.buffer, zBytes.bytes.byteOffset + base, 12);
+      const svcId = dv.getUint32(0, true);   // E4(s) = u32 LE
+      const gas = BigInt(dv.getUint32(4, true)) | (BigInt(dv.getUint32(8, true)) << 32n); // E8(g) = u64 LE
+      alwaysAcc.push({ id: svcId, gas });
+    }
+  }
+
+  // GP: (▸, WHO, …) otherwise if (m, v, r) ∉ N³S — the raw u64 registers must each be
+  // < 2^32. (Previously truncated to u32 before the test, so WHO could never fire.)
+  if (mRaw >> 32n !== 0n || vRaw >> 32n !== 0n || rRaw >> 32n !== 0n) {
+    return finish(state, WHO);
+  }
+  const m = Number(mRaw);
+  const v = Number(vRaw);
+  const r = Number(rRaw);
+
+  // Stage bless result — the accumulate pipeline will apply to χ
+  const xe = env.acc?.allocator?.env;
+  if (xe) {
+    (xe as any).blessResult = {
+      manager: m,
+      assign,
+      designate: v,
+      register: r,
+      alwaysAcc,
+    };
+  }
+
+  return finish(state, OK);
+};

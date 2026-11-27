@@ -23,12 +23,16 @@ export const historicalLookupHandler: HostCallHandler = (s, _id, env) => {
 
   const vLength = value.length;
   const f  = Math.min(fOff, vLength);
-  if (len === 0) len = vLength - f;
-  const slice = value.subarray(f, f + Math.min(len, vLength - f));
+  // GP B.9: copy min(fz, |v| - fo) bytes. When fz=0, query-only.
+  const copyLen = Math.min(len, vLength - f);
+  const slice = value.subarray(f, f + copyLen);
 
-  const s2 = writeBytes(s1, dest, slice);
-  if (s2.exit?.type === ExitReasonType.PageFault)
-    return { state:{ ...s1, exit:{ type: ExitReasonType.Panic } }, ok:true };
+  let s2 = s1;
+  if (copyLen > 0) {
+    s2 = writeBytes(s1, dest, slice);
+    if (s2.exit?.type === ExitReasonType.PageFault)
+      return { state:{ ...s1, exit:{ type: ExitReasonType.Panic } }, ok:true };
+  }
 
   const regs = s2.registers.slice();
   regs[7] = BigInt(vLength);

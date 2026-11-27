@@ -1,4 +1,5 @@
 import { writeBytes } from "../../../instructions/helpers";
+import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { OK, WHAT, NONE } from "../../consts";
 import { buildFetchConfigVector } from "../../helpers";
@@ -48,6 +49,15 @@ export const fetchHandler: HostCallHandler = (s, _id, env) => {
   const selName = FETCH_SEL_NAMES[sel] ?? `unknown(${sel})`;
   if (process.env.JAM_DEBUG_HOST === "1") {
     console.log(`[fetch] sel=${sel} (${selName}) dest=0x${dest.toString(16)} offset=${offsetVector} lenReq=${lenReq}`);
+  }
+
+  // GP ΩY accumulate dispatch binds ONLY the constants (0), entropy (1) and the
+  // operand-sequence (14/15) vectors — the work-package/imports/extrinsics params
+  // (selectors 2..13) are all ∅ in accumulate → NONE, regardless of what vectors the
+  // env happens to carry. (16/17 are the on_transfer feed — see updates_report.md.)
+  if (env.hostMode === "accumulate" && sel >= FetchSel.Returns && sel <= FetchSel.ProgWordField) {
+    r[7] = NONE;
+    return { state: { ...s, registers: r }, ok: true };
   }
 
   // config logic as a special case (protocol parameters) now also returns config blob
@@ -103,13 +113,24 @@ export const fetchHandler: HostCallHandler = (s, _id, env) => {
     return finishFetchLike(s, r, dest, offsetVector, lenReq, v, `WorkItemsList[${currentIdx}][${idx1}]`);
   }
 
+  // B.5 Selector 17: TransfersElem — one deferred transfer by index (t[w11]).
+  if (sel === FetchSel.TransfersElem) {
+    const idx = Number(s.registers[11]);
+    const transfers = env.transfersList;
+    if (!transfers || idx >= transfers.length) {
+      r[7] = NONE;
+      return { state: { ...s, registers: r }, ok: true };
+    }
+    return finishFetchLike(s, r, dest, offsetVector, lenReq, transfers[idx], `TransfersElem[${idx}]`);
+  }
+
   const vecName = fetchVecSelectorMap[sel];
   if (!vecName) {
     if (process.env.JAM_DEBUG_HOST === "1") {
       console.log(`[fetch] FAIL: unknown selector ${sel} -> NONE`);
     }
+    // GP B.5: registers other than φ7 are unchanged by the host call — do NOT clobber r8.
     r[7] = NONE;
-    r[8] = 0n;
     return { state: { ...s, registers: r }, ok: true };
   }
 
@@ -119,7 +140,6 @@ export const fetchHandler: HostCallHandler = (s, _id, env) => {
       console.log(`[fetch] FAIL: vector '${vecName}' not found in env -> NONE`);
     }
     r[7] = NONE;
-    r[8] = 0n;
     return { state: { ...s, registers: r }, ok: true };
   }
 
@@ -146,18 +166,19 @@ function finishFetchLike(
 
   // Per Graypaper B.5: On success r7 = |v| (vector length).
   // If l > 0 we must also copy vf⋅⋅⋅+l into inner memory at µo⋅⋅⋅+l.
+  // GP: (☇, φ7, µ) if N[o..+l] ⊄ V*µ — an unwritable dest must hard-fault, not lazy-map.
   let sOut = s;
+  if (l > 0 && checkAccess(s.context!.pageTable, dest, l, true) !== undefined) {
+    return { state: { ...s, exit: { type: ExitReasonType.Panic, detail: "fetch-dest-oob" } }, ok: true };
+  }
   if (l > 0) {
     const s1 = writeBytes(s, dest, vec.subarray(f, f + l));
     const errType = s1.exit?.type;
     if (errType === ExitReasonType.PageFault || errType === ExitReasonType.Panic) {
       if (process.env.JAM_DEBUG_HOST === "1") {
-        console.log(`[fetch:${label}] FAIL: writeBytes error (${ExitReasonType[errType]}) -> Panic`);
+        console.log(`[fetch:${label}] writeBytes fault (${ExitReasonType[errType]})`);
       }
-      return {
-        state: { ...s, exit: { type: ExitReasonType.Panic } },
-        ok: true,
-      };
+      return { state: s1, ok: true }; // propagate page fault
     }
     sOut = s1;
   }

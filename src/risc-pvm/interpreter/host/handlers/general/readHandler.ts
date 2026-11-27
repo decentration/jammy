@@ -16,7 +16,7 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
   // 1. read key bytes from memory - panic if unmapped
   const { bytes: key, state: s1 } = readBytes(s, ko, kz);
   
-  if (!key) return { state: { ...s, exit: { type: ExitReasonType.Panic } }, ok: true };
+  if (!key) return { state: s1, ok: true }; // propagate page fault
 
   // B.7: service index s determines which service’s storage to read from.
   // If s = NONE (2^64-1) or matches current service, read from current service.
@@ -38,7 +38,16 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
     }
   }
 
+  if (process.env.JAM_DEBUG_READ === "1") {
+    const kh = Buffer.from(key).toString("hex");
+    const vh = value ? Buffer.from(value instanceof Uint8Array ? value : new Uint8Array(value)).toString("hex") : "MISS";
+    console.log(`[READ] svc=${currentSvcId} keyLen=${kz} key=${kh} -> ${value ? (value.length + "B v=" + vh) : "NONE"}`);
+  }
+
   if (!value) return finish(s1, NONE);  // key missing
+
+  // Ensure value is a proper Uint8Array (C3 entries may be plain objects after clone)
+  if (!(value instanceof Uint8Array)) value = new Uint8Array(value);
 
   // 5. slice blob — B.7: copy min(fz, |v| - fo) bytes
   // When fz=0, zero bytes are copied (query-only: r7 returns |v|)
@@ -55,7 +64,7 @@ export const readHandler: HostCallHandler = (s, _id, env) => {
   let s2 = s1;
   if (copyLen > 0) {
     s2 = writeBytes(s1, dest, slice);
-    if (s2.exit?.type === ExitReasonType.PageFault) return { state: { ...s1, exit:{type: ExitReasonType.Panic} }, ok: true };
+    if (s2.exit?.type === ExitReasonType.PageFault) return { state: s2, ok: true }; // propagate page fault
   }
   // 8. success — r7 = value length
   const regs = s2.registers.slice();

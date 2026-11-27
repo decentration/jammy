@@ -1,3 +1,5 @@
+import { VALIDATOR_COUNT as CHAIN_VALIDATOR_COUNT } from '../../../consts';
+
 export const OK = 0n;
 export const NONE = (1n << 64n) - 1n; // 18446744073709551615n
 export const WHAT = (1n << 64n) - 2n; // 18446744073709551614n
@@ -22,7 +24,9 @@ export const OOG = 4n // The invocation completed by running out of gas.
 export const INFO_BYTES = 96; // GP 0.7.2: 32 + 8 + 8 + 8 + 8 + 8 + 4 + 8 + 4 + 4 + 4  = 96
 
 //designate hander:
-export const V_SLOTS = 8;   // NV !TODO (correct?)
+// GP ΩD reads [µ[o+336i..+336] | i < V] — V validator records (6 tiny / 1023 full),
+// NOT a hardcoded 8 (which over-read 2688B on tiny and could spuriously fault).
+export const V_SLOTS = CHAIN_VALIDATOR_COUNT;
 export const BYTES_PER_SLOT = 336; // 336-byte records
 export const PAYLOAD_BYTES = V_SLOTS * BYTES_PER_SLOT;
 
@@ -145,10 +149,12 @@ export const MIN_PAGE = 16;            // p >= 16
 export const MAX_PAGES = 1 << 20;       // 2^32 / 2^12 = 1,048,576
 
 
-// -- New Handler for check allocation ring
-export const RING_START = 1n << 8n;
-export const STEP = 1n << 9n;
-export const RING_SPAN = (1n << 32n) - STEP;
+// -- New Handler for check allocation ring (GP B.10, B.14, Appendix I.4.4)
+// S = 2^16 — minimum public service index (GP I.4.4)
+// Services below S may only be created by the Registrar (root)
+export const RING_START = 1n << 16n;             // S = 65536
+export const RING_ADVANCE = 42n;                 // step size per GP B.12 ΩN
+export const RING_SPAN = (1n << 32n) - RING_START - (1n << 8n);  // 2^32 - S - 2^8
 
 
 // ---
