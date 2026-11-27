@@ -64,6 +64,7 @@ export const ResultValueCodec: Codec<ResultValue> = [
     if ("out_of_gas" in rv) return Uint8Array.of(TAG.out_of_gas);
     if ("panic" in rv) return Uint8Array.of(TAG.panic);
     if ("bad_exports" in rv) return Uint8Array.of(TAG.bad_exports);
+    if ("output_oversize" in rv) return Uint8Array.of(TAG.output_oversize);
     if ("bad_code" in rv) return Uint8Array.of(TAG.bad_code);
     if ("code_oversize" in rv) return Uint8Array.of(TAG.code_oversize);
 
@@ -92,6 +93,7 @@ export const ResultValueCodec: Codec<ResultValue> = [
       case TAG.out_of_gas: return { out_of_gas: null };
       case TAG.panic: return { panic: null };
       case TAG.bad_exports: return { bad_exports: null };
+      case TAG.output_oversize: return { output_oversize: null };
       case TAG.bad_code: return { bad_code: null };
       case TAG.code_oversize: return { code_oversize: null };
       default:

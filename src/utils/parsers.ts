@@ -41,12 +41,23 @@ export function parseReportJson(json: any): Report {
 
 
   function parseResultValueRecordJson(r: any): ResultValue {
-    if (r.ok) {
+    // GP 11.7 result variants (E ∪ B).
+    if (r.ok != null) {
       return { ok: Uint8Array.from(Buffer.from(r.ok.slice(2), "hex")) };
-    } else if (r.panic != null) {
+    } else if (r.out_of_gas != null || "out_of_gas" in r) {
+      return { out_of_gas: null };
+    } else if (r.panic != null || "panic" in r) {
       return { panic: null };
+    } else if (r.bad_exports != null || "bad_exports" in r) {
+      return { bad_exports: null };
+    } else if (r.output_oversize != null || "output_oversize" in r) {
+      return { output_oversize: null };
+    } else if (r.bad_code != null || "bad_code" in r) {
+      return { bad_code: null };
+    } else if (r.code_oversize != null || "code_oversize" in r) {
+      return { code_oversize: null };
     } else {
-      return { placeholder: null };
+      return { out_of_gas: null };
     }
   }
 

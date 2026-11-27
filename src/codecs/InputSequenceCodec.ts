@@ -22,8 +22,10 @@ export interface OperandU {
     a: Uint8Array;   // authorizer hash (32 bytes)
     y: Uint8Array;   // payload hash (32 bytes)
     g: bigint;       // gas limit
-    l?: Uint8Array;  // result (optional)
+    l?: Uint8Array;  // result blob (B) — present iff the work result was `ok`
+    lErr?: number;   // result error code per GP C.34 (1=∞ … 6=BIG) — present iff result ∈ E
     t?: Uint8Array;  // authorizer trace (optional)
+    rl?: any;        // refine_load (work statistics) — distinguishes otherwise-identical results
 }
 
 /**
@@ -82,15 +84,22 @@ function concatAll(...arrays: Uint8Array[]): Uint8Array {
 }
 
 /**
- * Encode O(x) - Optional encoding
- * Per Graypaper: O(x) = (0, ↕x) if x ∈ B (blob present)
- *                     = 1 if x = ∞ (not present/error)
+ * Encode O(o ∈ E ∪ B) per GP C.34 — the work-result operand field x_l.
+ *   o ∈ B  → (0, ↕o)        blob: 0-prefix + length-prefixed data
+ *   o = ∞  → 1  (out_of_gas)
+ *   o = ☇  → 2  (panic)
+ *   o = ⊚  → 3  (bad_exports)
+ *   o = ⊖  → 4  (output_oversize)
+ *   o = BAD→ 5  (bad_code)
+ *   o = BIG→ 6  (code_oversize)
+ * `err` carries the 1..6 code when the result is an error; otherwise `x` is the blob.
  */
-function encodeOptional(x: Uint8Array | undefined): Uint8Array {
+function encodeOptional(x: Uint8Array | undefined, err?: number): Uint8Array {
     if (x === undefined) {
-        return new Uint8Array([1]); // Not present
+        // Error result: emit its specific C.34 code (default ∞=1 if unspecified).
+        return new Uint8Array([err ?? 1]);
     }
-    // Present: 0 prefix + length-prefixed data
+    // Blob present: 0 prefix + length-prefixed data
     const lenEnc = encodeProtocolInt(x.length);
     return concatAll(new Uint8Array([0]), lenEnc, x);
 }
@@ -116,8 +125,8 @@ export function encodeOperandU(u: OperandU): Uint8Array {
     // x_g: gas (protocol varint)
     parts.push(encodeProtocolInt(u.g));
 
-    // O(x_l): optional result
-    parts.push(encodeOptional(u.l));
+    // O(x_l): result blob or error code (GP C.34)
+    parts.push(encodeOptional(u.l, u.lErr));
 
     // ↕x_t: length-prefixed authorizer trace
     const t = u.t ?? new Uint8Array(0);
@@ -191,7 +200,9 @@ export function buildAccumulateInputSequence(
         payloadHash: Uint8Array;
         gas: bigint;
         result?: Uint8Array;
+        resultErr?: number;   // C.34 code (1..6) when the work result is an error
         authorizerTrace?: Uint8Array;
+        refineLoad?: any;
     }>,
     transfers: TransferX[] = []
 ): Uint8Array {
@@ -213,7 +224,9 @@ export function buildAccumulateInputSequence(
                 y: w.payloadHash,
                 g: w.gas,
                 l: w.result,
+                lErr: w.resultErr,
                 t: w.authorizerTrace,
+                rl: w.refineLoad,
             }
         });
     }

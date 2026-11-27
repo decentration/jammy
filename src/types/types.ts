@@ -131,21 +131,26 @@ export interface Result {
 }
 
 // the result value is an enum with variants.
+// GP 11.7: E ∈ {∞, ☇, ⊚, ⊖, BAD, BIG}; encoding via O() (GP C.34):
+//   ok → (0, ↕blob), ∞=out_of_gas → 1, ☇=panic → 2, ⊚=bad_exports → 3,
+//   ⊖=output_oversize → 4, BAD=bad_code → 5, BIG=code_oversize → 6.
 export type ResultValue =
-  | { ok: Uint8Array }       // [0] ByteSequence
-  | { out_of_gas: null }     // [1] NULL
-  | { panic: null }          // [2] NULL
-  | { bad_exports: null }    // [3] NULL
-  | { bad_code: null }       // [4] NULL
-  | { code_oversize: null }; // [5] NULL
+  | { ok: Uint8Array }         // [0] ByteSequence
+  | { out_of_gas: null }       // [1] NULL  (∞)
+  | { panic: null }            // [2] NULL  (☇)
+  | { bad_exports: null }      // [3] NULL  (⊚ number of exports invalidly reported)
+  | { output_oversize: null }  // [4] NULL  (⊖ refinement output crosses limit)
+  | { bad_code: null }         // [5] NULL  (BAD service code unavailable for lookup)
+  | { code_oversize: null };   // [6] NULL  (BIG code beyond max size W_C)
 
 export const TAG = {
   ok: 0x00,
   out_of_gas: 0x01,
   panic: 0x02,
   bad_exports: 0x03,
-  bad_code: 0x04,
-  code_oversize: 0x05,
+  output_oversize: 0x04,
+  bad_code: 0x05,
+  code_oversize: 0x06,
 } as const;
 
 export interface PackageSpec {
