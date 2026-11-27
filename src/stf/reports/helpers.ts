@@ -122,7 +122,7 @@ export function finalizeReporters(items: ReporterItem[]): Uint8Array[] {
     return 0;
   });
 
-  console.log("finalizeReporters sorted items", convertToReadableFormat(items));
+  if (process.env.JAM_DEBUG_ACC === "1") console.log("finalizeReporters sorted items", convertToReadableFormat(items));
 
 
   const finalList: string[] = [];

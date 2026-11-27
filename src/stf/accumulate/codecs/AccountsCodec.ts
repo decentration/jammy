@@ -10,7 +10,7 @@ export const AccountItemCodec: Codec<AccountItem> = [
     const encId = AccountIdCodec.enc(data.id);
     const encData = AccountDataCodec.enc(data.data);
 
-    console.log("AccountItemCodec: enc", encId, encData);
+    if (process.env.JAM_DEBUG_CODEC === "1") console.log("AccountItemCodec: enc", encId, encData);
     return concatAll(encId, encData);
   },
 

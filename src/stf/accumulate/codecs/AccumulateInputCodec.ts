@@ -9,7 +9,7 @@ export const AccumulateInputCodec: Codec<AccumulateInput> = [
   (input: AccumulateInput): Uint8Array => {
    
     const encSlot = u32.enc(input.slot);
-    console.log("AccumulateInputCodec: enc", input.slot, encSlot, toHex(encSlot));
+    if (process.env.JAM_DEBUG_CODEC === "1") console.log("AccumulateInputCodec: enc", input.slot, encSlot, toHex(encSlot));
     const encReports = DiscriminatorCodec(ReportCodec).enc(input.reports);
 
     // 3) concat

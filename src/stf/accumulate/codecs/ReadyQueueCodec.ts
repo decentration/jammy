@@ -26,7 +26,7 @@ import { EPOCH_LENGTH } from "../../../consts";
 
     { 
         const { value, bytesUsed } = decodeWithBytesUsed(ReportCodec, uint8.slice(offset));
-        console.log('read report', value, bytesUsed);
+        if (process.env.JAM_DEBUG_CODEC === "1") console.log('read report', value, bytesUsed);
         offset += bytesUsed;
         var report = value;
     }
@@ -85,7 +85,7 @@ export const ReadyQueueCodec: Codec<ReadyQueue> = {
         offset += enc.length;
       }
   
-      console.log("ReadyQueueCodec: enc", queue, out);
+      if (process.env.JAM_DEBUG_CODEC === "1") console.log("ReadyQueueCodec: enc", queue, out);
       return out;
     },
   

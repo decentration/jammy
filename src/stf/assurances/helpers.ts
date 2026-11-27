@@ -77,7 +77,7 @@ export function finalizeTwoThirds(
       const assignment = postState.avail_assignments[c];
       if (assignment) {
         // assignment is known to be non-null inside this block
-        console.log(`[finalize] core ${c}: count=${countAssurersPerCore[c]} > threshold=${threshold}, pushing report, reported.length will be ${reported.length + 1}`);
+        if (process.env.JAM_DEBUG_ACC === "1") console.log(`[finalize] core ${c}: count=${countAssurersPerCore[c]} > threshold=${threshold}, pushing report`);
         reported.push(assignment.report);
         postState.avail_assignments[c] = null;
       }

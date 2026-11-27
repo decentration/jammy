@@ -100,7 +100,7 @@ function parseAlwaysAccumulateMapEntryJson(json: any[]): AlwaysAccumulateMapEntr
 
 
 function parseAccountItemsJson(json: any[]): AccountItem[] {
-    console.log("parseAccountItemsJson", json);
+    if (process.env.JAM_DEBUG_ACC === "1") console.log("parseAccountItemsJson", json);
   return json.map(parseServiceItemJson);
 }
 

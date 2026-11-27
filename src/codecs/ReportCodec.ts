@@ -107,7 +107,7 @@ export const ReportCodec: Codec<Report> = [
 
     let offset = 0;
 
-    console.log("ReportCodec dec", convertToReadableFormat(uint8).length);
+    if (process.env.JAM_DEBUG_CODEC === "1") console.log("ReportCodec dec", convertToReadableFormat(uint8).length);
 
     // 1) decode package_spec
     {
@@ -148,7 +148,7 @@ export const ReportCodec: Codec<Report> = [
     offset += 32;
 
     // log offset
-    console.log("authorizer_hash", Buffer.from(authorizer_hash).toString("hex"));
+    if (process.env.JAM_DEBUG_CODEC === "1") console.log("authorizer_hash", Buffer.from(authorizer_hash).toString("hex"));
 
     // 5) decode auth_gas_used (protocol int)
     {

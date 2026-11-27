@@ -8,12 +8,14 @@
       "allowSyntheticDefaultImports": true,
       "skipLibCheck": true,
       "forceConsistentCasingInFileNames": true,
+      "ignoreDeprecations": "6.0",
       "moduleResolution": "node",
       "resolveJsonModule": true,
       "outDir": "./dist",
       "rootDir": "./src", 
       "removeComments": true,
-      "sourceMap": true
+      "sourceMap": true,
+      "types": ["node", "jest"]
     },
     "include": [
       "src/**/*"

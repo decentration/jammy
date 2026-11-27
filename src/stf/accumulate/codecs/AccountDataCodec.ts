@@ -50,7 +50,7 @@ export const AccountDataCodec: Codec<AccountData> = [
 
 // ENCODER
 (data: AccountData): Uint8Array => {
-console.log("AccountDataCodec: enc", data);
+if (process.env.JAM_DEBUG_CODEC === "1") console.log("AccountDataCodec: enc", data);
   const encService = ServiceDataCodec.enc(data);
   const encStorage = StorageMapCodec.enc(data.storage);
   const encPreimagesBlob = PreimagesBlobCodec.enc(data.preimages_blob);

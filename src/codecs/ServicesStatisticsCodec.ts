@@ -20,7 +20,7 @@ export const ServicesStatisticsMapEntryCodec: Codec<ServicesStatisticsMapEntry> 
   (data: ArrayBuffer | Uint8Array | string) => {
     const uint8 = toUint8Array(data);
 
-    console.log('ServicesStatisticsMapEntryCodec.dec data', uint8);
+    if (process.env.JAM_DEBUG_CODEC === "1") console.log('ServicesStatisticsMapEntryCodec.dec data', uint8);
     // 1) Decode service id
     const id = u32.dec(uint8.subarray(0, 4));
 
