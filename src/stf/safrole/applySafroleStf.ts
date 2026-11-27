@@ -243,6 +243,7 @@ function handleSingleEpochChange(
   const srsPath = "./ring-vrf/data/zcash-srs-2-11-uncompressed.bin";
 
   const aggregatorBytes = aggregator(ringKeysStr, ringSize, srsPath);
+  if (process.env.JAM_DEBUG_GAMMA === "1") console.log(`[gamma_z] len=${aggregatorBytes?.length ?? "null"} head=${aggregatorBytes ? Buffer.from(aggregatorBytes.subarray(0,16)).toString("hex") : "null"} ringKeys[0..16]=${ringKeysStr.slice(0,16)}`);
   postState.gamma_z = aggregatorBytes;
 
 }

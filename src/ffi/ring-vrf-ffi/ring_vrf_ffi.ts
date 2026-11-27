@@ -81,9 +81,14 @@ export function aggregator(ringKeys: string | string[], ringSize: number, srsPat
     // Fallback: use CLI binary (for Node/Jest where bun:ffi is mocked)
     const { execSync } = require('child_process');
     const path = require('path');
-    const binPath = path.join(__dirname, '../../../ring-vrf/target/release/ring_vrf_aggregator');
+    const binPath = path.join(__dirname, '../../../ring-vrf/target/release/ring-vrf-aggregator');
     const input = `${ringKeysStr} ${ringSize} ${srsPath}`;
-    const result = execSync(`echo "${input}" | ${binPath}`, { encoding: 'utf-8' }).trim();
+    const out = execSync(`echo "${input}" | ${binPath}`, { encoding: 'utf-8' });
+    // The binary prints debug lines (e.g. "hex_str: ...", "Ok, parsed as: ...") before the
+    // result. Extract the LAST pure-hex line (the 144-byte ring root); parsing the whole
+    // output as hex would fail on the debug text and return an empty buffer.
+    const hexLines = out.split('\n').map(l => l.trim()).filter(l => /^[0-9a-fA-F]+$/.test(l) && l.length >= 200);
+    const result = hexLines.length > 0 ? hexLines[hexLines.length - 1] : out.trim();
     return Uint8Array.from(Buffer.from(result, 'hex'));
   }
 }
@@ -160,10 +165,12 @@ export function ringVrfVerify(
     const auxHex = auxData.length > 0 ? Buffer.from(auxData).toString('hex') : '';
     const sigHex = Buffer.from(signature).toString('hex');
     const stdin = `${ringKeys}\n${ringSize}\n${srsPath}\n${inputHex}\n${auxHex}\n${sigHex}\n`;
-    const result = execSync(`printf '%s' "${stdin}" | ${binPath}`, { encoding: 'utf-8' }).trim();
-    if (result.startsWith('ok ')) {
-      const vrfHex = result.slice(3);
-      return { ok: true, vrfOutput: Uint8Array.from(Buffer.from(vrfHex, 'hex')) };
+    const out = execSync(`printf '%s' "${stdin}" | ${binPath}`, { encoding: 'utf-8' });
+    // The shared ring-vrf lib prints debug lines (e.g. "hex_str:", "Ok, parsed as:") during key
+    // parsing, so the "ok <hex>"/"err" result is NOT necessarily the first line. Scan for it.
+    const okLine = out.split('\n').map(l => l.trim()).find(l => l.startsWith('ok '));
+    if (okLine) {
+      return { ok: true, vrfOutput: Uint8Array.from(Buffer.from(okLine.slice(3), 'hex')) };
     }
     return { ok: false, vrfOutput: new Uint8Array(32) };
   }
