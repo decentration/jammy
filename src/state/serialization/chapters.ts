@@ -102,8 +102,78 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
     // If we have raw C3 trie entries (from deserialization), emit them directly.
     // The keys already contain H(h) and don't need re-hashing.
     if (account._rawC3 && account._rawC3.length > 0) {
+      // Build a set of existing C3 hash heads for dedup
+      const existingC3Keys = new Set<string>();
       for (const [key, value] of account._rawC3) {
         out.push([key, value]);
+        existingC3Keys.add(Buffer.from(key).toString('hex'));
+      }
+
+      // Also emit C3 entries for NEW storage writes not in raw C3
+      // (added by PVM WRITE during accumulation via applyIntermediateChanges)
+      // Storage entries may be [key, value] tuples or {key, value} objects (mixed format)
+      const svcBytes = u32.enc(svc);
+      for (const entry of (account.data.storage ?? [])) {
+        const key = Array.isArray(entry) ? entry[0] : entry.key;
+        const value = Array.isArray(entry) ? entry[1] : entry.value;
+        if (!key || !value) continue;
+        const h = concatAll(u32.enc(0xFFFF_FFFF), key);
+        const c3Key = makeStateKey(svcBytes, hash(h));
+        if (!existingC3Keys.has(Buffer.from(c3Key).toString('hex'))) {
+          if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3emit:storage] svc=${svc} key=${Buffer.from(c3Key).toString('hex').slice(0,12)} vlen=${value.length}`);
+          out.push([c3Key, value]);
+        }
+      }
+
+      // Also emit C3 entries for NEW preimages not in raw C3
+      for (const entry of (account.data.preimages ?? [])) {
+        const pHash = Array.isArray(entry) ? entry[0] : entry.hash;
+        const blob = Array.isArray(entry) ? entry[1] : entry.blob;
+        if (!pHash || !blob) continue;
+        const h = concatAll(u32.enc(0xFFFF_FFFE), pHash.slice(1, 30));
+        const c3Key = makeStateKey(svcBytes, hash(h));
+        if (!existingC3Keys.has(Buffer.from(c3Key).toString('hex'))) {
+          if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3emit:preimage] svc=${svc} key=${Buffer.from(c3Key).toString('hex').slice(0,12)} vlen=${blob.length}`);
+          out.push([c3Key, blob]);
+        }
+      }
+
+      // Also emit C3 entries for NEW lookups not in raw C3
+      for (const entry of (account.data.lookup ?? [])) {
+        const idx = Array.isArray(entry) ? entry[0] : entry.idx;
+        const root = Array.isArray(entry) ? entry[1] : entry.root;
+        if (idx === undefined || !root) continue;
+        const h = concatAll(u32.enc(idx), root.slice(2, 31));
+        const c3Key = makeStateKey(svcBytes, hash(h));
+        if (!existingC3Keys.has(Buffer.from(c3Key).toString('hex'))) {
+          if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3emit:lookup] svc=${svc} idx=${idx} key=${Buffer.from(c3Key).toString('hex').slice(0,12)} vlen=${root.length}`);
+          out.push([c3Key, root]);
+        }
+      }
+
+      // Also emit C3 entries for NEW preimage_requests (lookup meta) not in raw C3
+      // GP D.1: C3(s, H(E4(blobLength) ⌢ fullHash)) — key from blob length and FULL hash
+      for (const entry of (account.data.preimage_requests ?? account.data.preimages_status ?? [])) {
+        const reqHash = entry.key?.hash;
+        const reqLen = entry.key?.length;
+        if (!reqHash || reqLen === undefined) continue;
+        const hashBytes = reqHash instanceof Uint8Array ? reqHash : new Uint8Array(reqHash);
+        const h = concatAll(u32.enc(Number(reqLen)), hashBytes);
+        const c3Key = makeStateKey(svcBytes, hash(h));
+        if (!existingC3Keys.has(Buffer.from(c3Key).toString('hex'))) {
+          // Value: encode timeslot array — empty = [0x00], non-empty = timeslot u32 LE values
+          const timeslots: number[] = entry.value ?? [];
+          const val = timeslots.length === 0
+            ? new Uint8Array([0])  // empty solicitation: 0x00 discriminator
+            : (() => {
+                const buf = new Uint8Array(timeslots.length * 4);
+                const dvv = new DataView(buf.buffer);
+                for (let i = 0; i < timeslots.length; i++) dvv.setUint32(i * 4, timeslots[i], true);
+                return buf;
+              })();
+          if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3emit:preq] svc=${svc} key=${Buffer.from(c3Key).toString('hex').slice(0,12)} vlen=${val.length}`);
+          out.push([c3Key, val]);
+        }
       }
     } else {
       // Reconstruct C3 keys from structured inner data (GP D.1)
@@ -116,7 +186,9 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
           u32.enc(0xFFFF_FFFF),
           key
         );
-        out.push([makeStateKey(svcBytes, hash(h)), value]);
+        const ck = makeStateKey(svcBytes, hash(h));
+        if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3struct:storage] svc=${svc} ck=${Buffer.from(ck).toString('hex').slice(0,12)} keyLen=${key.length} keyHead=${Buffer.from(key.subarray(0,8)).toString('hex')} vlen=${value.length}`);
+        out.push([ck, value]);
       }
 
       // delta – preimages
@@ -126,7 +198,9 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
           u32.enc(0xFFFF_FFFE),
           pHash.slice(1, 30)
         );
-        out.push([makeStateKey(svcBytes, hash(h)), blob]);
+        const ck = makeStateKey(svcBytes, hash(h));
+        if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3struct:preimage] svc=${svc} ck=${Buffer.from(ck).toString('hex').slice(0,12)} pHashLen=${pHash.length} pHashHead=${Buffer.from(pHash.subarray(0,8)).toString('hex')} vlen=${blob.length}`);
+        out.push([ck, blob]);
       }
 
       // delta – lookup
@@ -136,7 +210,9 @@ export function serializeState(state: State): [Uint8Array, Uint8Array][] {
           u32.enc(idx),
           root.slice(2, 31)
         );
-        out.push([makeStateKey(svcBytes, hash(h)), root]);
+        const ck = makeStateKey(svcBytes, hash(h));
+        if (process.env.JAM_DEBUG_C3 === "1") console.log(`[c3struct:lookup] svc=${svc} ck=${Buffer.from(ck).toString('hex').slice(0,12)} idx=${idx} rootLen=${root.length} rootHead=${Buffer.from(root.subarray(0,8)).toString('hex')} vlen=${root.length}`);
+        out.push([ck, root]);
       }
     }
   }

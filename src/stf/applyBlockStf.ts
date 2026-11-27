@@ -129,6 +129,24 @@ export async function applyBlockStf(
   const state = structuredClone(preState);
   const { header, extrinsic } = block;
 
+  if (process.env.JAM_DEBUG_OPERAND === "1") {
+    (state.rho ?? []).forEach((a: any, c: number) => {
+      if (a?.report) {
+        const outs = (a.report.results ?? []).map((res: any) => {
+          const ok = res.result?.ok;
+          const okb = ok instanceof Uint8Array ? Buffer.from(ok.subarray(0,6)).toString('hex') : (typeof ok === 'string' ? ok.slice(0,12) : (ok ? 'ok?' : 'err/none'));
+          return `${Buffer.from(res.payload_hash ?? new Uint8Array()).toString('hex').slice(0,8)}:${okb}`;
+        });
+        console.log(`[preStf:rho] core=${c} hash=${Buffer.from(a.report.package_spec?.hash ?? new Uint8Array()).toString('hex').slice(0,12)} results=${a.report.results?.length} [${outs.join(', ')}]`);
+      }
+    });
+  }
+
+  // Capture the PRIOR timeslot (τ) before Safrole overwrites state.tau with the new slot.
+  // The statistics STF (GP 13.4) needs the prior τ to detect epoch rotation of validator stats;
+  // using the post-Safrole tau makes e===e' and silently skips the rotation at epoch boundaries.
+  const priorTau = state.tau;
+
   // 1. Safrole
   const safrolePreState = {
     tau: state.tau,
@@ -165,11 +183,19 @@ export async function applyBlockStf(
     for (const p of extrinsic.preimages) {
       const acct = state.accounts.find((a: any) => a.id === p.requester) as any;
       if (!acct) continue;
-      if (acct.data.lookup_meta && acct.data.lookup_meta.length > 0) continue;
-      const rawC3: [Uint8Array, Uint8Array][] = (acct.data as any)?._rawC3 ?? [];
       // GP D.2: lookup C3 key = H( requester || H(length || H(blob)) )
       const blobHash = hash(p.blob);
       const blobLen = p.blob.length;
+      if (!acct.data.lookup_meta) acct.data.lookup_meta = [];
+      // Seed PER PREIMAGE: skip only if THIS (hash,length) meta entry is already present
+      // (from pre_state or a prior iteration). A blanket "service has any lookup_meta"
+      // skip would drop the 2nd+ solicited preimages of the same service, leaving them
+      // metaEntry-less → the Preimages STF reverts the whole batch (PREIMAGE_UNNEEDED).
+      const alreadySeeded = acct.data.lookup_meta.some(
+        (m: any) => toHex(m.key.hash) === toHex(blobHash) && Number(m.key.length) === blobLen
+      );
+      if (alreadySeeded) continue;
+      const rawC3: [Uint8Array, Uint8Array][] = (acct.data as any)?._rawC3 ?? [];
       const expectedKey = makeStateKey(u32.enc(p.requester), hash(concatAll(u32.enc(blobLen), blobHash)));
       const expectedKeyHex = toHex(expectedKey);
       const found = rawC3.find(([k]: [Uint8Array, Uint8Array]) => toHex(k) === expectedKeyHex);
@@ -182,7 +208,6 @@ export async function applyBlockStf(
             timeslots.push(value[1 + i * 4] | (value[2 + i * 4] << 8) | (value[3 + i * 4] << 16) | (value[4 + i * 4] << 24));
           }
         }
-        if (!acct.data.lookup_meta) acct.data.lookup_meta = [];
         acct.data.lookup_meta.push({
           key: { hash: blobHash, length: blobLen },
           value: timeslots.map((ts: number) => new Uint8Array(new Uint32Array([ts]).buffer)),
@@ -221,6 +246,8 @@ export async function applyBlockStf(
   // 5. Assurances — must run before Reports
   const assurancesPreState = {
     avail_assignments: state.avail_assignments ?? state.rho,
+    // PRIOR κ (GP 11.13 uses unprimed κ): assurances are signed by the parent block's
+    // validator set, so do NOT use the post-Safrole κ′ here (unlike reports/stats below).
     curr_validators: state.curr_validators ?? state.kappa,
   };
   const assurancesInput = {
@@ -249,9 +276,16 @@ export async function applyBlockStf(
   }));
   const reportsPreState = {
     avail_assignments: state.avail_assignments,
-    curr_validators: state.curr_validators ?? state.kappa,
-    prev_validators: state.prev_validators ?? state.lambda,
-    entropy: state.entropy ?? state.eta,
+    // κ′/λ′ (post-Safrole) — GP 11.26-11.27: M is built on κ′ and M* on λ′ when the
+    // previous rotation crosses the epoch boundary. state.curr_validators/prev_validators
+    // are the stale pre-Safrole copies (same class as the η fix below).
+    curr_validators: state.kappa ?? state.curr_validators,
+    prev_validators: state.lambda ?? state.prev_validators,
+    // Use state.eta (post-Safrole, rotated at epoch boundaries) — NOT state.entropy, which is the
+    // stale pre-Safrole value. At an epoch boundary η rotates (η2' = old η1); the validator-core
+    // assignment (GP 11.22-11.23) uses η2', so the stale entropy yields a wrong_assignment and the
+    // whole guarantee is dropped (empty ρ).
+    entropy: state.eta ?? state.entropy,
     offenders: state.offenders ?? state.psi?.offenders ?? [],
     recent_blocks: state.recent_blocks ?? state.beta,
     auth_pools: state.auth_pools,
@@ -265,6 +299,7 @@ export async function applyBlockStf(
     known_packages: [], // TODO: derive from state
   };
   const reportsResult = await applyReportsStf(reportsPreState, reportsInput);
+  if (process.env.JAM_DEBUG_REPORTS === "1") console.log(`[reports] guarantees=${reportsInput.guarantees?.length ?? 0} output=${JSON.stringify(reportsResult.output)} slot=${header.slot}`);
   state.avail_assignments = reportsResult.postState.avail_assignments;
   state.rho = state.avail_assignments; // keep rho in sync for blockStateToState
   state.accounts = reportsResult.postState.accounts;
@@ -317,17 +352,26 @@ export async function applyBlockStf(
       }
     }
   }
-  if (process.env.JAM_DEBUG_ACC) {
+  if (process.env.JAM_DEBUG_ACC || process.env.JAM_DEBUG_OPERAND) {
     console.log(`[applyBlockStf] availableReports count=${availableReports.length}`);
     for (const r of availableReports) {
-      console.log(`  report core=${(r as any).core_index} results=${(r as any).results?.length}`);
+      const rr = r as any;
+      const outs = (rr.results ?? []).map((res: any) => {
+        const ok = res.result?.ok;
+        const okb = ok instanceof Uint8Array ? Buffer.from(ok.subarray(0,6)).toString('hex') : (typeof ok === 'string' ? ok.slice(0,12) : (ok ? 'ok?' : 'err/none'));
+        return `${Buffer.from(res.payload_hash ?? new Uint8Array()).toString('hex').slice(0,8)}:${okb}`;
+      });
+      console.log(`  report hash=${Buffer.from(rr.package_spec?.hash ?? new Uint8Array()).toString('hex').slice(0,12)} core=${rr.core_index} results=${rr.results?.length} [${outs.join(', ')}]`);
     }
   }
 
   // 7. Accumulate
-  // AccumulateState.entropy is Entropy (single Uint8Array), not Uint8Array[]
-  // AccumulateState.accounts is Accounts (AccountItem[]), structurally compatible at runtime
-  const entropyPool = state.entropy ?? state.eta;
+  // Use state.eta (updated by Safrole) — NOT state.entropy which may be stale pre-Safrole value
+  const entropyPool = state.eta ?? state.entropy;
+  if (process.env.JAM_DEBUG_ENTROPY === "1") {
+    const hx = (a: any) => a?.[0] ? Buffer.from(a[0]).toString("hex").slice(0, 16) : "none";
+    console.log(`[entropy] eta[0]=${hx(state.eta)} entropyPool[0]=${hx((state as any).entropyPool)} entropy[0]=${hx(state.entropy)}`);
+  }
   const accumulatePreState = {
     slot: state.slot ?? state.tau,
     entropy: entropyPool[0] as Entropy,
@@ -336,6 +380,7 @@ export async function applyBlockStf(
     privileges: state.privileges,
     statistics: state.statistics,
     accounts: state.accounts as unknown as Accounts,
+    validatorQueue: state.iota,
   };
   const accumulateInput = {
     slot: header.slot,
@@ -347,6 +392,10 @@ export async function applyBlockStf(
   state.accumulated = accumulateResult.postState.accumulated;
   state.privileges = accumulateResult.postState.privileges;
   state.accounts = accumulateResult.postState.accounts as unknown as ServiceItem[];
+  // ΩD designate sets ι (validator queue) during accumulate (GP B); apply it back.
+  if (accumulateResult.postState.validatorQueue) {
+    state.iota = accumulateResult.postState.validatorQueue;
+  }
 
   // 13.12: Merge services_statistics from all sources:
   //   - Reports: refinement stats (i, x, z, e, r)
@@ -386,8 +435,15 @@ export async function applyBlockStf(
 
   // 12.26 - accumulation output log
   // D.2 
-  const yieldedByService: Map<number, Uint8Array> = accumulateResult.yieldedByService ?? new Map();
-  const sortedTheta: [number, Uint8Array][] = [...yieldedByService.entries()].sort((a, b) => a[0] - b[0]);
+  const yieldedPairs: [number, Uint8Array][] = accumulateResult.yieldedPairs ?? [];
+  if (process.env.JAM_DEBUG_ACC === "1") {
+    console.log(`[applyBlockStf:theta] yieldedPairs size=${yieldedPairs.length}`);
+    for (const [sid, h] of yieldedPairs) {
+      console.log(`  svc=${sid} hash=${toHex(h).slice(0, 34)}...`);
+    }
+  }
+  // θ pairs arrive canonically sorted (sid asc, hash lex); stable re-sort by sid preserves that.
+  const sortedTheta: [number, Uint8Array][] = [...yieldedPairs].sort((a, b) => a[0] - b[0]);
   const thetaItemsCount = sortedTheta.length;
   const thetaEncoded = new Uint8Array(1 + thetaItemsCount * 36);
   thetaEncoded[0] = thetaItemsCount;
@@ -404,6 +460,21 @@ export async function applyBlockStf(
 
   if (process.env.JAM_DEBUG_ACC) {
     console.log(`[applyBlockStf] accumulateRoot=${accumulateRoot ? toHex(accumulateRoot).slice(0, 40) : 'null'}...`);
+  }
+
+  // 7a-bis. Apply accumulate assign results to ϕ (auth_queues) — GP 12.19:
+  // ϕ′[c] = ((∆(χA[c])e)q)[c]. Must land BEFORE the authorizations stage (α′ ≺ ϕ′, GP 4.19).
+  {
+    const aqUpdates: Map<number, Uint8Array> = accumulateResult.authQueueUpdates ?? new Map();
+    for (const [core, qBytes] of aqUpdates.entries()) {
+      if (core < 0 || core >= state.auth_queues.length) continue;
+      const hashes: Uint8Array[] = [];
+      for (let i = 0; i + 32 <= qBytes.length; i += 32) hashes.push(qBytes.slice(i, i + 32));
+      state.auth_queues[core] = hashes;
+      if (process.env.JAM_DEBUG_ACC === "1") {
+        console.log(`[applyBlockStf] ϕ[${core}] replaced with ${hashes.length} authorizer hashes (ΩA)`);
+      }
+    }
   }
 
   // 7b. Authorizations — GP 8.2-8.3
@@ -433,13 +504,19 @@ export async function applyBlockStf(
   const statsPreState = {
     vals_curr_stats: state.vals_curr_stats,
     vals_last_stats: state.vals_last_stats,
-    slot: state.tau,
-    curr_validators: state.curr_validators ?? state.kappa,
+    slot: priorTau,
+    // κ′ (post-Safrole) — GP 13.5 credits guarantee stats via (κ′_v ∈ G), so the
+    // rotated set is required at epoch boundaries (stale curr_validators credits
+    // the signers' OLD indices).
+    curr_validators: state.kappa ?? state.curr_validators,
   };
   const statsInput = {
     slot: header.slot,
     author_index: header.author_index,
     extrinsic: extrinsic,
+    // Reporters set G (GP 11.26) — keys resolved against M/M* by the reports STF,
+    // so guarantee stats credit κ′ positions even across rotation/epoch boundaries.
+    reporters: reportsOk?.reporters ?? [],
   };
   const statsResult = applyStatsStf(statsPreState, statsInput);
   state.vals_curr_stats = statsResult.postState.vals_curr_stats;

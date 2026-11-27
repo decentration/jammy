@@ -172,7 +172,8 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
     const preimBlobs = d.preimages_blob ?? d.preimage_blobs ?? [];
     // Only rebuild C3 if we have actual storage entries (not the empty default from stateToBlockState)
     const hasStorageChanges = storageEntries.length > 0 && storageEntries.some((e: any) => (e.key || e[0]) && (e.value || e[1]));
-    if (hasStorageChanges) {
+    const DBG_C3 = process.env.JAM_DEBUG_C3 === "1";
+    if (hasStorageChanges && DBG_C3) {
       console.log(`[stateConvert] svc ${item.id}: rebuilding C3 from ${storageEntries.length} storage + ${preimBlobs.length} preimages`);
     }
     let rawC3: [Uint8Array, Uint8Array][] | undefined;
@@ -181,9 +182,9 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
       // Start with existing _rawC3, add/update new storage entries from accumulate
       rawC3 = [...(prev?._rawC3 ?? [])];
       const svcIdBytes = u32.enc(item.id);
-      console.log(`[stateConvert:C3] svc ${item.id}: existing _rawC3=${rawC3.length} entries`);
-      for (const [rk, rv] of rawC3) {
-        console.log(`  [C3-existing] key=${toHex(rk)} val=${rv.length}B`);
+      if (DBG_C3) {
+        console.log(`[stateConvert:C3] svc ${item.id}: existing _rawC3=${rawC3.length} entries`);
+        for (const [rk, rv] of rawC3) console.log(`  [C3-existing] key=${toHex(rk)} val=${rv.length}B`);
       }
 
       for (const entry of storageEntries) {
@@ -195,20 +196,20 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
           const hashH = hash(h);
           const trieKey = makeStateKey(svcIdBytes, hashH);
           const trieKeyHex = toHex(trieKey);
-          console.log(`  [C3-new] storageKey=${toHex(storageKey)} (${storageKey.length}B) val=${storageValue.length}B h=${toHex(h)} hash(h)=${toHex(hashH)} trieKey=${trieKeyHex}`);
           const existingIdx = rawC3.findIndex(([k]) => toHex(k) === trieKeyHex);
+          if (DBG_C3) console.log(`  [C3-new] storageKey=${toHex(storageKey)} (${storageKey.length}B) val=${storageValue.length}B trieKey=${trieKeyHex} ${existingIdx >= 0 ? 'update idx=' + existingIdx : 'push'}`);
           if (existingIdx >= 0) {
-            console.log(`  [C3-update] idx=${existingIdx} (replacing existing)`);
             rawC3[existingIdx] = [trieKey, storageValue];
           } else {
-            console.log(`  [C3-push] new entry`);
             rawC3.push([trieKey, storageValue]);
           }
         }
       }
-      console.log(`[stateConvert:C3] svc ${item.id}: final _rawC3=${rawC3.length} entries`);
+      if (DBG_C3) console.log(`[stateConvert:C3] svc ${item.id}: final _rawC3=${rawC3.length} entries`);
     } else {
-      rawC3 = prev?._rawC3 ? [...prev._rawC3] : undefined;
+      // Preserve _rawC3 from the account data (set by applyIntermediateChanges for NEW services)
+      // or fall back to previous state's _rawC3
+      rawC3 = (d._rawC3 && d._rawC3.length > 0) ? [...d._rawC3] : (prev?._rawC3 ? [...prev._rawC3] : undefined);
     }
 
     // Handle preimage changes from Preimages STF
@@ -216,7 +217,27 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
     // create C3 entries for: 1) the preimage blob, 2) updated lookup status
     const preimages = d.preimages ?? [];
     const prevPreimages = prev?.data?.preimages ?? [];
-    const lookupMeta = d.lookup_meta ?? [];
+    // SOLICIT/FORGET record their a_l status updates in preimage_requests/
+    // preimages_status (applyIntermediateChanges), not lookup_meta. Fold those in so an
+    // updated status (e.g. forget [t]→[t,now]) OVERRIDES the stale _rawC3 entry instead
+    // of being dropped by chapters.ts's "already in _rawC3" dedup.
+    // MERGE both sources (not either/or): a block whose preimages extrinsic seeds
+    // lookup_meta for one (hash,len) must not drop the SAME service's accumulate-time
+    // forget/solicit updates to OTHER entries. On a same-(hash,len) conflict the
+    // preimage_requests entry wins — accumulate runs after the Preimages STF.
+    const reqMeta: any[] = d.preimage_requests ?? d.preimages_status ?? [];
+    const baseMeta: any[] = (d.lookup_meta && d.lookup_meta.length > 0) ? d.lookup_meta : [];
+    const metaId = (m: any): string | undefined => {
+      const kh = m?.key?.hash;
+      if (kh === undefined) return undefined;
+      const hb = kh instanceof Uint8Array ? kh : new Uint8Array(kh);
+      return `${toHex(hb)}:${m.key.length ?? m.key.len ?? 0}`;
+    };
+    const reqIds = new Set(reqMeta.map(metaId).filter((x) => x !== undefined));
+    const lookupMeta = [
+      ...baseMeta.filter((m) => !reqIds.has(metaId(m) as string)),
+      ...reqMeta,
+    ];
     if (preimages.length > prevPreimages.length || lookupMeta.length > 0) {
       if (!rawC3) rawC3 = prev?._rawC3 ? [...prev._rawC3] : [];
       const svcIdBytes = u32.enc(item.id);
@@ -270,7 +291,61 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
       }
     }
 
-    if (svc.balance !== undefined) {
+    // Prune committed C3 entries whose storage key was deleted during accumulate
+    // (and not re-written this block), so we don't re-emit stale trie entries.
+    const deletedRawKeys = (d._deletedStorageKeys ?? []) as Uint8Array[];
+    if (rawC3 && deletedRawKeys.length > 0) {
+      const svcIdBytes = u32.enc(item.id);
+      const writtenTrie = new Set<string>();
+      for (const entry of storageEntries) {
+        const sk = entry.key ?? entry[0];
+        if (sk) writtenTrie.add(toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(0xFFFF_FFFF), sk)))));
+      }
+      const deletedTrie = new Set<string>();
+      for (const dk of deletedRawKeys) {
+        const tk = toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(0xFFFF_FFFF), dk))));
+        if (!writtenTrie.has(tk)) deletedTrie.add(tk);
+      }
+      if (deletedTrie.size > 0) {
+        rawC3 = rawC3.filter(([k]) => !deletedTrie.has(toHex(k)));
+      }
+    }
+
+    // Prune committed a_l + a_p C3 entries for preimages expunged by FORGET during
+    // accumulate (GP 9.5: forget on [x,y] with y < t-D removes the lookup meta AND
+    // the preimage blob). On the fuzzer rawC3 path these pre-existing entries are
+    // invisible to the preimage_requests merge, so without an explicit prune they
+    // are re-emitted (a_l key = E₄(z)⌢h, a_p blob key = E₄(2³²-2)⌢h; GP D.2). Skip a
+    // key that was re-added this block (re-solicit / re-provide of the same (h,z)).
+    const deletedPreKeys = (d._deletedPreimageKeys ?? []) as Array<{hash: Uint8Array, z: number}>;
+    if (rawC3 && deletedPreKeys.length > 0) {
+      const svcIdBytes = u32.enc(item.id);
+      const keptTrie = new Set<string>(rawC3.map(([k]) => toHex(k)));
+      const writtenPre = new Set<string>();
+      for (const meta of lookupMeta) {
+        const mk = meta.key;
+        const mh = mk.hash instanceof Uint8Array ? mk.hash : new Uint8Array(mk.hash);
+        const ml = mk.length ?? mk.len ?? 0;
+        writtenPre.add(toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(ml), mh)))));
+      }
+      for (const pi of preimages) {
+        const ph = pi.hash instanceof Uint8Array ? pi.hash : new Uint8Array(pi.hash);
+        writtenPre.add(toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(0xFFFF_FFFE), ph)))));
+      }
+      const prunePre = new Set<string>();
+      for (const dk of deletedPreKeys) {
+        const dh = dk.hash instanceof Uint8Array ? dk.hash : new Uint8Array(dk.hash);
+        const alKey = toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(dk.z), dh))));
+        const apKey = toHex(makeStateKey(svcIdBytes, hash(concatAll(u32.enc(0xFFFF_FFFE), dh))));
+        if (keptTrie.has(alKey) && !writtenPre.has(alKey)) prunePre.add(alKey);
+        if (keptTrie.has(apKey) && !writtenPre.has(apKey)) prunePre.add(apKey);
+      }
+      if (prunePre.size > 0) {
+        rawC3 = rawC3.filter(([k]) => !prunePre.has(toHex(k)));
+      }
+    }
+
+    if (svc.balance !== undefined && process.env.JAM_DEBUG_ACC === "1") {
       console.log(`[blockStateToState] svc ${item.id}: svc.balance=${svc.balance} typeof=${typeof svc.balance}`);
     }
     newServices[item.id] = {
@@ -290,6 +365,8 @@ export function blockStateToState(blockState: BlockState, prevState: State): Sta
         storage: hasStorageChanges ? storageEntries : (prev?.data?.storage ?? []),
         preimages: prev?.data?.preimages ?? [],
         lookup: prev?.data?.lookup ?? [],
+        // Carry preimage_requests from accumulation (SOLICIT ledger mutations)
+        preimage_requests: (d.preimage_requests?.length > 0) ? d.preimage_requests : undefined,
       },
       _rawC3: rawC3,
     };
