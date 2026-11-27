@@ -67,7 +67,7 @@ describe('Trace diff — pass 10 valid blocks', () => {
 
   let passCount = 0;
   let failCount = 0;
-  const TARGET = 200;
+  const TARGET = 500; // run all valid blocks
 
   it('processes trace blocks until 10 pass or a failure is found', async () => {
     const { applyBlockStf } = require('../../stf/applyBlockStf');

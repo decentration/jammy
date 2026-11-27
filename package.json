@@ -15,7 +15,12 @@
   "homepage": "https://github.com/decentration/jammy#readme",
   "scripts": {
     "build": "tsc",
-    "test": "jest"
+    "test": "jest",
+    "test:conformance": "jest --testPathPattern=\"(accumulate|safrole|reports|statistics|history|disputes|assurances|preimages|authorizations)Conformance\" --no-coverage --testTimeout=120000",
+    "test:conformance:accumulate": "jest --testPathPattern=\"accumulateConformance\" --no-coverage --testTimeout=120000",
+    "test:traces": "jest --testPathPattern=\"traceDiff\" --no-coverage --testTimeout=1200000",
+    "test:blocks": "jest --testPathPattern=\"allBlocksRoot\" --no-coverage --testTimeout=600000",
+    "test:regression": "npm run test:conformance && npm run test:blocks"
   },
   "devDependencies": {
     "@types/bun": "latest",
