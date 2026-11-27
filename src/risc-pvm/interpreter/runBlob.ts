@@ -1,4 +1,5 @@
 import { computeBasicBlockStarts } from "./computeBasicBlockStarts";
+import { GAS_PER_INSTRUCTION, GAS_HOST_CALL } from "./consts";
 import { deblob } from "./deblob";
 import { executeSingleStep } from "./executeSingleStep";
 import { InterpreterState, ExitReasonType, ExitReason } from "./types";
@@ -31,6 +32,7 @@ export interface RunBlobOpts {
   stackSizeBytes?: number; // stack size from program container (default ZZ)
   entryPoint?: bigint; // Initial instruction counter (pc) for psiM (A.8 / A.44).
   skipContainerParsing?: boolean;   // If true, skip parseProgramContainer — blob is already the inner PVM format
+  initOnly?: boolean; // If true, return initial state without running the execution loop
 }
 
 const ExitReasonTypeName = [
@@ -87,6 +89,21 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
 
   const { jumpTable, jumpEntryLength, jumpEntries, instructionData, opcodeBitmask } = deblob(innerBlob);
 
+  if (process.env.JAM_DEBUG_JT === "1") {
+    console.log(`[deblob] jumpTable(len=${jumpTable?.length}) first20=${JSON.stringify((jumpTable ?? []).slice(0, 20))} jumpEntryLength=${jumpEntryLength}`);
+    try {
+      const { decodeInstruction } = require("./instructions/decodeInstruction");
+      const { Opcodes } = require("./instructions/opcodes");
+      const obits = bitmaskToBoolean(opcodeBitmask, instructionData.length);
+      let pc = 0;
+      for (let n = 0; n < 14 && pc < instructionData.length; n++) {
+        const ins = decodeInstruction(instructionData, pc, obits);
+        console.log(`[deblob] pc=${pc} op=${ins.opcode}(${Opcodes[ins.opcode]}) operands=[${ins.operands}] len=${ins.length}`);
+        pc += ins.length ?? 1;
+      }
+    } catch (e: any) { console.log(`[deblob] decode err ${e.message}`); }
+  }
+
 
   const env = opts.env ?? makeHostEnv();
   // Ensure ioBuffer is initialized
@@ -119,7 +136,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // GP A.7 + instruction 101 (sbrk): pages beyond the initial heap pointer are
   // inaccessible until sbrk makes them writable. Pre-mapping the full heap
   // would let accesses beyond the sbrk boundary succeed instead of page-faulting.
-  const HEAP_PTR = opts.heapPointer ?? HEAP_START;
+  const HEAP_PTR = Number(opts.heapPointer ?? HEAP_START);
   const sbrkBoundaryPage = ((HEAP_PTR + ZP - 1) >>> 12);  // page-aligned ceiling of heapPointer
 
   if (opts.mapPlan?.length) {
@@ -149,7 +166,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // Calculate stack bounds based on program's stackSizeBytes (A.42 stack layout)
   // Go reference: stack_address := uint32(0xFFFFFFFF) - 2*Z_Z - Z_I - p_s + 1
   //               stack_address_end := stack_address + p_s
-  const programStackSize = opts.stackSizeBytes ?? parts?.stackSizeBytes ?? STACK_SIZE;
+  const programStackSize = Number(opts.stackSizeBytes ?? parts?.stackSizeBytes ?? STACK_SIZE);
 
   // GP A.42: stack_address = 2^32 - 1 - 2*ZZ - ZI - stackSize + 1
   const actualStackStart = ((0xFFFFFFFF - 2 * ZZ - ZI - programStackSize + 1) >>> 0);
@@ -197,6 +214,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     throw new Error(`Invalid entryPoint/pc: ${String(opts.entryPoint)}`);
   }
 
+
   let state: InterpreterState = {
     code: instructionData,
     opcodeMaskBits: opcodeBits,
@@ -205,7 +223,19 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     registers: initialRegisters,
     memory: (() => {
       // Initialize memory
-      const mem = opts.memInit ? Uint8Array.from(opts.memInit) : new Uint8Array(MEM_SIZE);
+      let mem: Uint8Array;
+      if (opts.memInit) {
+        if (opts.memInit instanceof Uint8Array) {
+          mem = new Uint8Array(opts.memInit);
+        } else {
+          // Polyfill may have converted Uint8Array to plain object — recover
+          const len = opts.memInit.length ?? MEM_SIZE;
+          mem = new Uint8Array(len);
+          for (let i = 0; i < len; i++) mem[i] = Number(opts.memInit[i] ?? 0);
+        }
+      } else {
+        mem = new Uint8Array(MEM_SIZE);
+      }
 
       // Copy A.38 data segments to memory per GP (A.40-A.41)
       // Without this, the RW data at 0x30000 is zero and causes infinite loops
@@ -213,13 +243,14 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
         const RO_BASE = ZZ;        // GP A.40: read-only data at address ZZ
         const RW_BASE = 2 * ZZ + ZZ * Math.ceil(parts.readOnly.length / ZZ);  // GP A.41: 2*ZZ + Z(|o|)
 
-        if (parts.readOnly.length > 0) {
-          mem.set(parts.readOnly, RO_BASE);
+        const ro = parts.readOnly instanceof Uint8Array ? parts.readOnly : new Uint8Array(parts.readOnly);
+        const rw = parts.readWrite instanceof Uint8Array ? parts.readWrite : new Uint8Array(parts.readWrite);
+        if (ro.length > 0) {
+          mem.set(ro, RO_BASE);
         }
-        if (parts.readWrite.length > 0) {
-          mem.set(parts.readWrite, RW_BASE);
+        if (rw.length > 0) {
+          mem.set(rw, RW_BASE);
         }
-        console.log(`[runBlob:mem] RO_BASE=0x${RO_BASE.toString(16)} RW_BASE=0x${RW_BASE.toString(16)} roLen=${parts.readOnly.length} rwLen=${parts.readWrite.length}`);
       }
 
       return mem;
@@ -238,7 +269,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
         if (parts) {
           const RW_BASE = 2 * ZZ + ZZ * Math.ceil(parts.readOnly.length / ZZ); // GP A.41
           const rwLen = parts.readWrite.length;
-          const reservePages = parts.reservePages;
+          const reservePages = Number(parts.reservePages);
           // P(rwLen) = ZP * ceil(rwLen/ZP) - rounds rwLen up to page boundary
           const P_rwLen = ZP * Math.ceil(rwLen / ZP);
           // heapPointer = RW_BASE + P(rwLen) + reservePages * ZP
@@ -257,10 +288,10 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
         // The argsBand starts at ARGS_BASE (0xfefe0000), so we copy to offset 0x10000
         const band = new Uint8Array(argsLen);
         if (opts.args && opts.args.length > 0) {
+          const args = opts.args instanceof Uint8Array ? opts.args : new Uint8Array(opts.args);
           const ARGS_OFFSET = 0x10000; // GP B.4, args at 0xfeff0000 = ARGS_BASE + 0x10000
-          const copyLen = Math.min(opts.args.length, argsLen - ARGS_OFFSET);
-          band.set(opts.args.subarray(0, copyLen), ARGS_OFFSET);
-
+          const copyLen = Math.min(args.length, argsLen - ARGS_OFFSET);
+          band.set(args.subarray(0, copyLen), ARGS_OFFSET);
         }
         return band;
       })(),
@@ -269,6 +300,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
       stackBand: new Uint8Array(programStackSize),
       stackTop: actualStackTop,
       ioBuffer: env.ioBuffer,
+      sparsePages: new Map<number, Uint8Array>(), // Sparse page storage for high addresses
     },
   };
 
@@ -287,21 +319,88 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   }
 
 
+  // Return initial state without running the loop (for step-by-step comparison tools)
+  if (opts.initOnly) return state;
+
   // PVM execution loop — GP A.9
+  // Page faults on heap/data pages are resolved by mapping the page and retrying.
+  // This implements the F mutator from GP B.12 for accumulate invocations.
+  const handlePageFault = (): boolean => {
+    if (state.exit?.type !== ExitReasonType.PageFault || state.exit.detail === undefined) return false;
+    const faultPage = Number(state.exit.detail);
+    const faultAddr = faultPage * ZP;
+    const IO_PAGE_START = IO_BASE >>> 12;
+    const IO_PAGE_END = (IO_BASE + IO_SIZE - 1) >>> 12;
+    if (faultPage >= IO_PAGE_START && faultPage <= IO_PAGE_END) return false; // IO faults not auto-mapped
+    if (faultAddr < ZZ) return false; // GP A.7: the init guard zone (0..ZZ-1) is unmappable — hard fault
+    if (faultAddr >= (state.context?.stackStart ?? 0xFEFDE000)) return false; // above stack
+    const pt = state.context?.pageTable;
+    if (!pt) return false;
+    // Map the faulted page
+    while (pt.length <= faultPage) pt.push(undefined as any);
+    pt[faultPage] = { read: true, write: true };
+    // Grow flat memory or use sparse pages
+    const neededSize = (faultPage + 1) * ZP;
+    if (neededSize > state.memory.length) {
+      if (neededSize <= 64 * 1024 * 1024) {
+        const grown = new Uint8Array(neededSize);
+        grown.set(state.memory);
+        state = { ...state, memory: grown };
+      } else {
+        const sp = (state.context as any).sparsePages as Map<number, Uint8Array>;
+        if (!sp.has(faultPage)) sp.set(faultPage, new Uint8Array(ZP));
+      }
+    }
+    state = { ...state, exit: { type: ExitReasonType.Continue } };
+    return true;
+  };
+
+  const _PERF = process.env.JAM_PERF === "1";
+  let _steps = 0;
+  const _t0 = _PERF ? Date.now() : 0;
   while (state.exit?.type === ExitReasonType.Continue && state.gas > 0n) {
+    if (_PERF) _steps++;
     state = executeSingleStep(state);
 
-
     if (state.exit?.type === ExitReasonType.HostCall) {
-
       state = host(state, env);
-      
-      continue;
+      if (state.exit?.type === ExitReasonType.Continue) continue;
+      // Host call may have returned a page fault — try to resolve it.
+      // The faulting attempt already charged BOTH the ecalli instruction base
+      // (GAS_PER_INSTRUCTION, in executeSingleStep) AND the host-call base
+      // (GAS_HOST_CALL, in dispatchHostCall) before faulting; on retry both are
+      // charged again. These faults are our lazy-memory artifact (GP's memory is
+      // materialized, so it never faults here and charges the call only once), so
+      // refund both to charge the call exactly once — mirrors the instruction-fault
+      // refund below. Keeps the GasHostCall (ΩG) remaining-gas value GP-exact, which
+      // the fuzzy-service folds into its PRNG seed.
+      if (handlePageFault()) {
+        state = { ...state, gas: state.gas + GAS_PER_INSTRUCTION + GAS_HOST_CALL };
+        continue;
+      }
     }
+
+    // Handle page faults from regular instructions
+    if (state.exit?.type === ExitReasonType.PageFault) {
+      if (handlePageFault()) {
+        // The faulting instruction already had its base gas deducted; it re-executes
+        // on retry and is charged again, so refund the base cost to charge it only once.
+        state = { ...state, gas: state.gas + GAS_PER_INSTRUCTION };
+        continue;
+      }
+      // Unmappable page faults break out of the loop
+    }
+  }
+  if (_PERF) {
+    const dt = Date.now() - _t0;
+    console.log(`[perf] steps=${_steps} ms=${dt} rate=${dt > 0 ? Math.round(_steps / dt * 1000) : 0}/s exit=${ExitReasonType[state.exit?.type ?? 0]}`);
   }
   // If gas hit zero but exit never flipped, normalize to OutOfGas.
   if (state.gas === 0n && state.exit?.type === ExitReasonType.Continue) {
     state.exit = { type: ExitReasonType.OutOfGas };
+  }
+  if (process.env.JAM_DEBUG_PVM_EXIT === "1" || process.env.JAM_DEBUG_ACC === "1") {
+    console.log(`[runBlob:exit] pc=${state.pc} gas=${state.gas} exit=${ExitReasonType[state.exit?.type ?? 0]}`);
   }
   if (strictVm) {
     const t = state.exit?.type;

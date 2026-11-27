@@ -8,6 +8,9 @@ import { panic, readBytesVm, toLE, writeBytesVm } from "./helpers";
 
 const DBG_STEP = process.env.JAM_DEBUG_STEP === "1";
 
+// GP A.5: 32-bit operations sign-extend their result to 64 bits
+const sext32 = (v: bigint): bigint => BigInt.asIntN(64, BigInt.asIntN(32, v));
+
 let _watch32760StoreFirst = true;
 
 export function nextPc(state: InterpreterState): number {
@@ -94,8 +97,8 @@ export const ecalliHandler: ExecutionHandler = (s, [imm]) => {
     // Additional host call gas (10 total per B.5) deducted in dispatchHostCall
     // 
     // IMPORTANT: We do NOT advance PC here - keep PC pointing at ecalli.
-    // This matches reference implementations (Ananas, TypeBerry) via pvm-debugger, which count
-    // the ecalli instruction as a separate step before the host call result.
+    // The ecalli instruction is counted as its own step, before the host call result
+    // is applied.
     // PC will be advanced by 3 in dispatchHostCall after host call completes.
     return {
         ...s,
@@ -180,7 +183,7 @@ const jumpIndHandler: ExecutionHandler = (s: InterpreterState, operands: (number
     return {
         ...s,
         pc,
-        // No additional gas - base cost of 1 already charged in executeSingleStep
+        // djump: base cost of 1 already charged in executeSingleStep
         exit: { type: exitReason },
     };
 };
@@ -373,7 +376,7 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
     if (process.env.JAM_WATCH_SBRK === "1") {
         const heapPointer0 = state.context?.heapPointer ?? 0;
         const heapEnd0 = state.context?.heapEnd ?? state.memory.length;
-        console.log(`[SBRK] pc=${state.pc} size=${requestedSize} (0x${requestedSize.toString(16)}) heapPtr=0x${heapPointer0.toString(16)} heapEnd=0x${heapEnd0.toString(16)}`);
+        console.log(`[SBRK] pc=${state.pc} size=${requestedSize} (0x${requestedSize.toString(16)}) heapPtr=0x${heapPointer0.toString(16)} heapEnd=0x${heapEnd0.toString(16)} memLen=0x${state.memory.length.toString(16)}`);
     }
 
     if (requestedSize < 0) {
@@ -382,21 +385,49 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
 
     const heapStart = state.context?.heapStart ?? 0;
     const heapPointer = state.context?.heapPointer ?? heapStart;
-    const heapEnd = state.context?.heapEnd ?? state.memory.length;
+    // GP A.8: heap can grow up to the stack region. The upper limit is the stack start address,
+    // NOT the memory array size (context.heapEnd is initialised to memSize, which is just the
+    // initial RAM image size and far smaller than the addressable heap). The memory array grows
+    // on demand (capped at 256 MiB practical limit).
+    const stackStart = state.context?.stackStart ?? 0xFEFDE000;
+    // GP A.8: the heap may grow all the way up to the stack region. Do NOT cap at memSize
+    // (context.heapEnd, which is only the initial RAM image size).
+    const heapEnd = stackStart;
+    // Beyond this size we don't materialise a flat memory array; heap pages above it are
+    // served lazily by the sparse-page / page-fault path. Keeps huge heaps from OOMing.
+    const FLAT_HEAP_CAP = 64 * 1024 * 1024; // 64 MiB
 
     const newHeapPointer = heapPointer + requestedSize;
 
     if (newHeapPointer > heapEnd) {
+        // GP A.8: sbrk past the addressable heap region traps.
         return { ...state, exit: { type: ExitReasonType.Panic, detail: "heap overflow" } };
     }
 
-    // Dynamically add pages to pageTable for newly allocated memory.
+    // Dynamically grow the flat memory array, but only up to FLAT_HEAP_CAP. Above that,
+    // access is handled by sparse pages (helpers + runBlob page-fault handler).
+    let memory = state.memory;
+    if (newHeapPointer > memory.length && memory.length < FLAT_HEAP_CAP) {
+        const target = Math.min(newHeapPointer, FLAT_HEAP_CAP);
+        const newSize = Math.min(
+            Math.max(memory.length * 2, ((target + 0xFFF) & ~0xFFF)), // page-aligned
+            FLAT_HEAP_CAP
+        );
+        const grown = new Uint8Array(newSize);
+        grown.set(memory);
+        memory = grown;
+    }
+
+    // Mark pages read/write in the pageTable, but only within the flat region — pages above
+    // FLAT_HEAP_CAP are auto-mapped on first access by the page-fault handler.
     const PAGE_SIZE = 4096;
     const pageTable = state.context?.pageTable;
     if (pageTable && requestedSize > 0) {
-        // Calculate page-aligned sbrk boundaries
-        const oldPageEnd = Math.ceil(heapPointer / PAGE_SIZE);  // first page AFTER old sbrk
-        const newPageEnd = Math.ceil(newHeapPointer / PAGE_SIZE);  // first page AFTER new sbrk
+        const oldPageEnd = Math.ceil(heapPointer / PAGE_SIZE);
+        const newPageEnd = Math.min(Math.ceil(newHeapPointer / PAGE_SIZE), Math.ceil(FLAT_HEAP_CAP / PAGE_SIZE));
+        while (pageTable.length <= newPageEnd) {
+            pageTable.push(undefined as any);
+        }
         for (let p = oldPageEnd; p < newPageEnd; p++) {
             pageTable[p] = { read: true, write: true };
         }
@@ -408,8 +439,8 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
     return {
         ...state,
         registers,
+        memory,
         pc: nextPc(state),
-        // gas: state.gas - GAS_PER_INSTRUCTION,
         context: {
             ...state.context!,
             heapPointer: newHeapPointer,
@@ -589,11 +620,11 @@ const twoRegImmOp = (fn: (regVal: bigint, imm: bigint) => bigint): ExecutionHand
     };
 
 // twoRegImmOp: Arithmetic and logical using twoRegImmOp
-const addImm32Handler = twoRegImmOp((a, imm) => (a + imm) & 0xFFFFFFFFn); // 131
+const addImm32Handler = twoRegImmOp((a, imm) => sext32((a + imm) & 0xFFFFFFFFn)); // 131
 const andImmHandler = twoRegImmOp((a, imm) => a & imm);                 // 132
 const xorImmHandler = twoRegImmOp((a, imm) => a ^ imm);             // XOR 133
 const orImmHandler = twoRegImmOp((a, imm) => a | imm);              // OR 134
-const mulImm32Handler = twoRegImmOp((a, imm) => (a * imm) & 0xFFFFFFFFn); // 135
+const mulImm32Handler = twoRegImmOp((a, imm) => sext32((a * imm) & 0xFFFFFFFFn)); // 135
 
 // less than (signed and unsigned)
 // const set_lt_u_imm = setCompareImm((a, b) => a < b); // 136
@@ -626,11 +657,11 @@ const setLtSImmHandler: ExecutionHandler = (state, [rA, rB, imm]) => {
 };
 
 // opcode 138 shift left logical immediate 32 bits
-const shloLImm32Handler = twoRegImmOp((rB, imm) => ((rB << BigInt(imm % 32n)) & 0xFFFFFFFFn)); // 138
+const shloLImm32Handler = twoRegImmOp((rB, imm) => sext32((rB << BigInt(imm % 32n)) & 0xFFFFFFFFn)); // 138
 
 
 // opcode 139 shift right logical immediate 32 bits
-const shloRImm32Handler = twoRegImmOp((rB, imm) => ((rB & 0xFFFFFFFFn) >> BigInt(imm % 32n))); // 139
+const shloRImm32Handler = twoRegImmOp((rB, imm) => sext32((rB & 0xFFFFFFFFn) >> BigInt(imm % 32n))); // 139
 
 // opcode 140: shift right arithmetic immediate 32 bits
 const sharRImm32Handler = twoRegImmOp((rB, imm) =>
@@ -673,12 +704,12 @@ const setGtSImmHandler: ExecutionHandler = (state, [rA, rB, imm]) => {
 
 // opcode 144: shift left logical immediate alternative 32 bits
 const shloLImmAlt32Handler: ExecutionHandler = twoRegImmOp(
-    (rB, imm) => BigInt.asUintN(32, BigInt(imm) << (rB & 0x1Fn)) // wrap-around shift for 32-bit integers
+    (rB, imm) => sext32(BigInt.asUintN(32, BigInt(imm) << (rB & 0x1Fn)))
 );
 
 // opcode 145: shift right logical immediate alternative 32 bits
 const shloRImmAlt32Handler: ExecutionHandler = twoRegImmOp(
-    (rB, imm) => BigInt.asUintN(32, BigInt(imm) >> (rB & 0x1Fn))
+    (rB, imm) => sext32(BigInt.asUintN(32, BigInt(imm) >> (rB & 0x1Fn)))
 );
 
 // opcode 146: shift right arithmetic immediate alternative 32 bits
@@ -730,7 +761,7 @@ const shloLImm64Handler: ExecutionHandler = twoRegImmOp(
 ); // 151
 
 const shloRImm64Handler: ExecutionHandler = twoRegImmOp(
-    (rB, imm) => BigInt.asUintN(64, rB >> (imm & 0x3Fn))
+    (rB, imm) => BigInt.asUintN(64, rB) >> (imm & 0x3Fn)  // logical shift: unsigned first
 ); // 152
 
 const sharRImm64Handler: ExecutionHandler = twoRegImmOp(
@@ -746,7 +777,7 @@ const shloLImmAlt64Handler: ExecutionHandler = twoRegImmOp(
 ); // 155
 
 const shloRImmAlt64Handler: ExecutionHandler = twoRegImmOp(
-    (rB, imm) => BigInt.asUintN(64, imm >> (rB & 0x3Fn))
+    (rB, imm) => BigInt.asUintN(64, BigInt.asUintN(64, imm) >> (rB & 0x3Fn))
 ); // 156
 
 const sharRImmAlt64Handler: ExecutionHandler = twoRegImmOp(
@@ -766,13 +797,13 @@ const rotateR64ImmAltHandler: ExecutionHandler = twoRegImmOp((rB, imm) => {
 const rotateR32ImmHandler: ExecutionHandler = twoRegImmOp((rB, imm) => {
     const shift = Number(imm & 0x1Fn);
     const val32 = BigInt.asUintN(32, rB);
-    return BigInt.asUintN(32, (val32 >> BigInt(shift)) | (val32 << BigInt(32 - shift)));
+    return sext32(BigInt.asUintN(32, (val32 >> BigInt(shift)) | (val32 << BigInt(32 - shift))));
 }); // 160
 
 const rotateR32ImmAltHandler: ExecutionHandler = twoRegImmOp((rB, imm) => {
     const shift = Number(rB & 0x1Fn);
     const val32 = BigInt.asUintN(32, imm);
-    return BigInt.asUintN(32, (val32 >> BigInt(shift)) | (val32 << BigInt(32 - shift))); // 
+    return sext32(BigInt.asUintN(32, (val32 >> BigInt(shift)) | (val32 << BigInt(32 - shift))));
 }); // 161
 
 const branchRegisterHandler = (
@@ -838,7 +869,7 @@ const loadImmJumpIndHandler: ExecutionHandler = (state, [rA, rB, immX, immY]) =>
         ...state,
         registers,
         pc,
-        // No additional gas - base cost of 1 already charged in executeSingleStep
+        // load_imm_jump_ind: base cost of 1 already charged in executeSingleStep
         exit: { type: exitReason },
     };
 };
@@ -866,14 +897,15 @@ const threeRegOp = (
 
 // mask BigInt to lowest 32 bits
 const low32 = (x: bigint) => x & 0xFFFF_FFFFn;
+// GP A.5: 32-bit threeRegOps sign-extend via sext32 (defined above)
 
 // sign-extend lowest 32 bits to 64-bit BigInt
 const toSigned32 = (x: bigint) => BigInt.asIntN(32, x);
 
-const add32Handler = threeRegOp((a, b) => low32(a + b)); // 190
-const sub32Handler = threeRegOp((a, b) => low32(a + (0x1_0000_0000n - low32(b)))); // 191
-const mul32Handler = threeRegOp((a, b) => low32(a * b)); // 192
-const divU32Handler = threeRegOp((a, b) => low32(b) === 0n ? 0xFFFF_FFFFn : low32(a) / low32(b)); // 193
+const add32Handler = threeRegOp((a, b) => sext32(low32(a + b))); // 190
+const sub32Handler = threeRegOp((a, b) => sext32(low32(a + (0x1_0000_0000n - low32(b))))); // 191
+const mul32Handler = threeRegOp((a, b) => sext32(low32(a * b))); // 192
+const divU32Handler = threeRegOp((a, b) => low32(b) === 0n ? sext32(0xFFFF_FFFFn) : sext32(low32(a) / low32(b))); // 193
 
 // 194
 const divS32Handler = threeRegOp((a, b) => {
@@ -887,7 +919,7 @@ const divS32Handler = threeRegOp((a, b) => {
     return low32(a32 / b32);
 });
 
-const remU32Handler = threeRegOp((a, b) => low32(b) === 0n ? low32(a) : low32(a) % low32(b)); // 195
+const remU32Handler = threeRegOp((a, b) => low32(b) === 0n ? sext32(low32(a)) : sext32(low32(a) % low32(b))); // 195
 
 // 196
 const remS32Handler = threeRegOp((a, b) => {
@@ -897,8 +929,8 @@ const remS32Handler = threeRegOp((a, b) => {
     return low32(BigInt.asIntN(32, A % B));
 });
 
-const shloL32Handler = threeRegOp((a, b) => low32(a << (b & 31n))); // 197
-const shloR32Handler = threeRegOp((a, b) => low32(a) >> (b & 31n)); // 198
+const shloL32Handler = threeRegOp((a, b) => sext32(low32(a << (b & 31n)))); // 197
+const shloR32Handler = threeRegOp((a, b) => sext32(low32(a) >> (b & 31n))); // 198
 
 // 199
 const sharR32Handler = threeRegOp((a, b) => {
@@ -931,7 +963,7 @@ const remS64Handler = threeRegOp((a, b) => {
 });
 
 const shloL64Handler = threeRegOp((a, b) => low64(a << (b % 64n))); // 207
-const shloR64Handler = threeRegOp((a, b) => low64(a >> (b % 64n))); // 208
+const shloR64Handler = threeRegOp((a, b) => low64(BigInt.asUintN(64, a) >> (b % 64n))); // 208
 const sharR64Handler = threeRegOp((a, b) => toSigned64(a) >> (b % 64n)); // 209
 const andHandler = threeRegOp((a, b) => a & b); // 210
 const xorHandler = threeRegOp((a, b) => a ^ b); // 211
@@ -943,13 +975,12 @@ const mulUpperSUHandler = threeRegOp((a, b) => BigInt.asIntN(64, (BigInt.asIntN(
 const setLtUHandler = threeRegOp((a, b) => (BigInt.asUintN(64, a) < BigInt.asUintN(64, b) ? 1n : 0n)); // 216
 const setLtSHandler = threeRegOp((a, b) => (toSigned64(a) < toSigned64(b) ? 1n : 0n)); // 217
 
-// 218
-const cmovIzHandler: ExecutionHandler = (s, [rB, rA, rD]) => {
+// 218: GP A.5.13 cmov_iz — if φB = 0 then φ'D = φA
+const cmovIzHandler: ExecutionHandler = (s, [rA, rB, rD]) => {
     const regs = s.registers.slice();
     if (regs[rB] === 0n) regs[rD] = regs[rA];
     return {
         ...s, registers: regs, pc: nextPc(s),
-        // gas: s.gas - GAS_PER_INSTRUCTION 
     };
 };
 
@@ -973,9 +1004,9 @@ const rotL64Handler = threeRegOp((a, b) => {
     return ((au << shift) | (au >> (64n - shift))) & MASK_64;
 }); // 220
 const rotL32Handler = threeRegOp((a, b) => {
-    const au = a & MASK_32;  // ensure unsigned 32-bit
+    const au = a & MASK_32;
     const shift = b % 32n;
-    return ((au << shift) | (au >> (32n - shift))) & MASK_32;
+    return sext32(((au << shift) | (au >> (32n - shift))) & MASK_32);
 }); // 221
 const rotR64Handler = threeRegOp((a, b) => {
     const au = a & MASK_64;  // ensure unsigned
@@ -983,9 +1014,9 @@ const rotR64Handler = threeRegOp((a, b) => {
     return ((au >> shift) | (au << (64n - shift))) & MASK_64;
 }); // 222
 const rotR32Handler = threeRegOp((a, b) => {
-    const au = a & MASK_32;  // ensure unsigned 32-bit
+    const au = a & MASK_32;
     const shift = b % 32n;
-    return ((au >> shift) | (au << (32n - shift))) & MASK_32;
+    return sext32(((au >> shift) | (au << (32n - shift))) & MASK_32);
 }); // 223
 const andInvHandler = threeRegOp((a, b) => a & (~b & 0xFFFF_FFFF_FFFF_FFFFn)); // 224
 const orInvHandler = threeRegOp((a, b) => a | (~b & 0xFFFF_FFFF_FFFF_FFFFn)); // 225

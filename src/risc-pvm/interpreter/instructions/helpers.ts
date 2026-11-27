@@ -1,5 +1,5 @@
 import { GAS_IO_ACCESS, GAS_MEM_BASE, GAS_MEM_BYTE, GAS_PER_INSTRUCTION } from "../consts";
-import { ZZ, ARGS_END } from "../host/consts";
+import { ZZ, ZP, ARGS_END } from "../host/consts";
 import { checkAccess } from "../memory";
 import { InterpreterState, ExitReasonType } from "../types";
 
@@ -61,14 +61,12 @@ function inBand(base: number | undefined, size: number, addr: number, len: numbe
 function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowMem: boolean) {
   const DBG = process.env.JAM_DEBUG_MEM === "1" || process.env.JAM_DEBUG_STEP === "1";
   if (DBG) console.log("[readBytes] addr:", addr.toString(16), "len:", len);
-  if (!allowLowMem && addr < ZZ) {
-    const regsSnap = s.registers.slice(0, 8).map((r, i) => `r${i}=0x${r.toString(16)}`).join(" ");
-    if (DBG) console.log(`[readBytes:lowmem] pc=${s.pc} addr=0x${addr.toString(16)} len=${len} ${regsSnap}`);
-    return { state: panicLowMemory(s) };
-  }
-
-  // A.42: Addresses 0 to ZZ-1 map to the code segment (read-only)
-  if (addr < ZZ && (addr + len) <= ZZ) {
+  // A.7/A.42: addresses 0..ZZ-1 are the PVM init guard zone — NOT mapped into the data
+  // address space (RO data starts at ZZ). A guest VM *load* from here must FAULT (the
+  // fuzzy-service LowMemCheck asserts exactly this). Only host-call reads that fetch bytes
+  // embedded in the code blob (allowLowMem=true; e.g. solicit reading a hash) route
+  // to s.code.
+  if (allowLowMem && addr < ZZ && (addr + len) <= ZZ) {
     // Route to code array (stored in s.code)
     const code = s.code;
     if (addr >= 0 && (addr + len) <= code.length) {
@@ -121,23 +119,38 @@ function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowM
   const badPage = checkAccess(s.context!.pageTable, addr, len, false);
   if (DBG) console.log(`[readBytes:ram] addr=0x${addr.toString(16)} len=${len} badPage=${badPage} memLen=${s.memory?.length}`);
   if (badPage !== undefined) return { state: triggerFaultWithDetail(s, badPage) };
-  if (addr < 0 || (addr + len) > s.memory.length) {
-    if (DBG) console.log(`[readBytes:ram] OOB: addr=${addr} + len=${len} > memLen=${s.memory.length}`);
-    return { state: triggerFaultWithDetail(s, addr >>> 12) };
+  if (addr >= 0 && (addr + len) <= s.memory.length) {
+    const bytes = s.memory.subarray(addr, addr + len);
+    if (DBG) console.log(`[readBytes:ram] success at 0x${addr.toString(16)} data=[${Array.from(bytes).slice(0, 8).join(',')}]`);
+    return { bytes, state: s };
   }
-  const bytes = s.memory.subarray(addr, addr + len);
-  if (DBG) console.log(`[readBytes:ram] success at 0x${addr.toString(16)} data=[${Array.from(bytes).slice(0, 8).join(',')}]`);
-  return { bytes, state: s };
+  // Check sparse pages for addresses beyond flat memory
+  const sparsePages = (s.context as any)?.sparsePages as Map<number, Uint8Array> | undefined;
+  if (sparsePages) {
+    const result = new Uint8Array(len);
+    for (let i = 0; i < len; i++) {
+      const a = addr + i;
+      const page = a >>> 12;
+      const sp = sparsePages.get(page);
+      if (sp) result[i] = sp[a & 0xFFF];
+      // else: zero (unmapped sparse pages read as zero)
+    }
+    return { bytes: result, state: s };
+  }
+  if (DBG) console.log(`[readBytes:ram] OOB: addr=0x${addr.toString(16)} + len=${len} > memLen=${s.memory.length}`);
+  return { state: triggerFaultWithDetail(s, addr >>> 12) };
 }
 
-// Host-call pointer reads should treat pointers < ZZ (64 KiB) as invalid (low-mem => Panic).
+// Host-call reads may fetch bytes embedded in the code blob at low addresses
+// (allowLowMem=true; e.g. solicit reading a hash from the code segment).
 export function readBytes(s: InterpreterState, addr: number, len: number) {
-  return readBytesImpl(s, addr, len, false);
+  return readBytesImpl(s, addr, len, true);
 }
 
-// VM instruction loads may read low addresses
+// VM instruction loads from the init guard zone (addr < ZZ) must FAULT — that region is
+// not mapped into the data address space. Asserted by the fuzzy-service LowMemCheck test.
 export function readBytesVm(s: InterpreterState, addr: number, len: number) {
-  return readBytesImpl(s, addr, len, true);
+  return readBytesImpl(s, addr, len, false);
 }
 
 function writeBytesImpl(s: InterpreterState, addr: number, buf: Uint8Array, allowLowMem: boolean): InterpreterState {
@@ -202,11 +215,24 @@ function writeBytesImpl(s: InterpreterState, addr: number, buf: Uint8Array, allo
   const badPage = checkAccess(s.context!.pageTable, addr, buf.length, true);
   if (DBG) console.log(`[writeBytes:ram] addr=0x${addr.toString(16)} len=${buf.length} badPage=${badPage} memLen=${s.memory?.length}`);
   if (badPage !== undefined) return triggerFaultWithDetail(s, badPage);
-  if (addr < 0 || (addr + buf.length) > s.memory.length) {
-    if (DBG) console.log(`[writeBytes:ram] OOB: addr=${addr} + len=${buf.length} > memLen=${s.memory.length}`);
-    return triggerFaultWithDetail(s, addr >>> 12);
+  if (addr >= 0 && (addr + buf.length) <= s.memory.length) {
+    s.memory.set(buf, addr);
+  } else {
+    // Write to sparse pages for addresses beyond flat memory
+    const sparsePages = (s.context as any)?.sparsePages as Map<number, Uint8Array> | undefined;
+    if (sparsePages) {
+      for (let i = 0; i < buf.length; i++) {
+        const a = addr + i;
+        const page = a >>> 12;
+        let sp = sparsePages.get(page);
+        if (!sp) { sp = new Uint8Array(ZP); sparsePages.set(page, sp); }
+        sp[a & 0xFFF] = buf[i];
+      }
+    } else {
+      if (DBG) console.log(`[writeBytes:ram] OOB: addr=0x${addr.toString(16)} + len=${buf.length} > memLen=${s.memory.length}`);
+      return triggerFaultWithDetail(s, addr >>> 12);
+    }
   }
-  s.memory.set(buf, addr);
   if (DBG) console.log(`[writeBytes:ram] success at 0x${addr.toString(16)}`);
   return s;
 }

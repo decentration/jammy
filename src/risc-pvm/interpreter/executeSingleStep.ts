@@ -59,6 +59,10 @@ export function executeSingleStep(state: InterpreterState): InterpreterState {
 
   const newState = handler(stateForHandler, operands);
 
+  if (process.env.JAM_DEBUG_PANIC === "1" && newState.exit?.type === ExitReasonType.Panic) {
+    console.log(`[panic] pc=${state.pc} opcode=${instr.opcode} type=${instr.type} operands=[${operands}] detail=${JSON.stringify(newState.exit.detail)} regs7-12=[${state.registers.slice(7,13).map(r=>r.toString(16)).join(',')}]`);
+  }
+
   if (newState.exit?.type === ExitReasonType.HostCall && instr.length !== undefined) {
     newState.exit.detail = instr.length;
   }
