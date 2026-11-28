@@ -55,14 +55,14 @@ describe("ΩY config vector 64-bit slots (GA/GI/GR/GT)", () => {
     expect(got).toEqual(exp);
   });
 
-  it("encodes GR (> 2^32) without truncation", () => {
+  it("encodes GR as u64 little-endian without truncation", () => {
     const cfg = buildFetchConfigVector();
     const got = Array.from(cfg.slice(OFF_GR, OFF_GR + 8));
     const exp = le(BigInt(GR));
     expect(got).toEqual(exp);
 
-    // sanity: if someone had used x>>>0, the high dword would be zero here — I assert it’s 0x01.
-    expect(got[4]).toBe(0x01);
+    // high dword carries GR >> 32 (tiny GR = 1,000,000,000 fits in 32 bits, full GR = 5,000,000,000 does not)
+    expect(got.slice(4)).toEqual(le(BigInt(GR) >> 32n).slice(0, 4));
   });
 
   it("encodes GT (> 2^32) without truncation", () => {
