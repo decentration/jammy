@@ -38,7 +38,7 @@ import { createMemTrieDB } from '../state/trie/mem_store';
 import { buildTrieRoot } from '../state/trie/builder';
 import { applyBlockStf } from '../stf/applyBlockStf';
 import { stateToBlockState, blockStateToState, blockToBlockInput } from './stateConvert';
-import { validateHeaderPrior, validateHeaderAuthor } from '../stf/validateHeader';
+import { validateHeaderPrior, validateHeaderAuthor, validateHeaderEpochMark } from '../stf/validateHeader';
 import { HeaderCodec } from '../codecs/HeaderCodec';
 import { hash } from '../utils/crypto';
 
@@ -226,7 +226,7 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     const blockState = stateToBlockState(preState);
     const blockInput = blockToBlockInput(block);
 
-    const priorInvalid = validateHeaderPrior(block, preHash, blockState.tau, preRoot);
+    const priorInvalid = validateHeaderPrior(block, preHash, blockState, preRoot);
     if (priorInvalid) return reject(priorInvalid);
 
     // Run all 9 STFs in GP order
@@ -234,6 +234,9 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
 
     const authorInvalid = validateHeaderAuthor(block.header, result.postState);
     if (authorInvalid) return reject(authorInvalid);
+
+    const epochMarkInvalid = validateHeaderEpochMark(block.header, result.outputs.safrole);
+    if (epochMarkInvalid) return reject(epochMarkInvalid);
 
     // An error from any sub-STF makes the block invalid
     for (const [stf, out] of Object.entries(result.outputs)) {
