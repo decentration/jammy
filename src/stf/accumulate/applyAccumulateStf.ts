@@ -43,13 +43,14 @@ export async function applyAccumulateStf(
   const { slot, reports } = input;
   const postState: AccumulateState = structuredClone(preState);
 
-  rotateAccumulated(postState, preState.slot, slot); // 12.32
-
   // 2)
   // When we find an accumulable we add such items to the accumulatableReports list. 
   // split incoming reports into: immediately accumulatable (W!) and postponed (WQ => ready_queue)
+  // RQ is edited with the prior ξ (12.5), so rotate only after gathering.
   const { accumulatable_items: accumulatableReports, ready_queue_posterior_flattened: waiting
   } = gatherAccumulatableReports(slot, reports, postState);
+
+  rotateAccumulated(postState, preState.slot, slot); // 12.32
 
   if (DEBUG_ACC) {
     console.log("[acc] accumulatable:", accumulatableReports.length, "waiting:", waiting.length);
