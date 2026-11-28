@@ -79,6 +79,14 @@ export const blessHandler: HostCallHandler = (state, _id, env) => {
       register: r,
       alwaysAcc,
     };
+    // GP ΩB: OK sets (x′e)(m,a,v,r,z) in the context itself, so later host calls of this
+    // invocation gate on the blessed indices (ΩD xs ≠ (xe)v, ΩA xs ≠ (xe)a[c], ΩN (xe)m/(xe)r);
+    // z is carried in blessResult. The new a replaces any earlier ΩA hand-off of this invocation.
+    xe.managerId = mRaw;
+    xe.designatorId = vRaw;
+    xe.root = rRaw;
+    xe.assignersByCore = assign.map(BigInt);
+    xe.assignServiceAccount?.clear();
   }
 
   return finish(state, OK);

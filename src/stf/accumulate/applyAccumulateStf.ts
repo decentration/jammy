@@ -271,6 +271,14 @@ export async function applyAccumulateStf(
   // lets the OWNER of χ_v / χ_r hand off their OWN field when the manager didn't change it
   // (GP 12.20: "privileges are owned").
   const managerId = chiSnapshot?.bless;
+  const chiAssign: number[] = chiSnapshot?.assign ?? [];
+  // An invocation's posterior (xe)a[c]: ΩB replaces the whole vector (clearing earlier ΩA
+  // hand-offs), a later ΩA on core c replaces entry c; otherwise the round-initial χA[c].
+  const contextAssign = (ep: any, c: number): number => {
+    const handoff = ep.assignResult?.assigners?.get(c);
+    if (handoff !== undefined) return Number(handoff);
+    return ep.blessResult ? ep.blessResult.assign[c] : chiAssign[c];
+  };
   for (const ep of allInvocations) {
     if (ep.serviceId !== managerId) continue;
     const xe = ep as any;
@@ -278,7 +286,7 @@ export async function applyAccumulateStf(
     if (br) {
       postState.privileges = {
         bless: br.manager,
-        assign: br.assign,
+        assign: br.assign.map((_: number, c: number) => contextAssign(xe, c)),
         designate: br.designate,
         register: br.register,
         always_acc: (br.alwaysAcc ?? []).map((e: any) => ({ id: e.id, gas: e.gas })),
@@ -317,23 +325,24 @@ export async function applyAccumulateStf(
     }
   }
 
-  // 6d) Apply assign results — GP 12.19: ϕ′[c] = ((∆(χA[c])e)q)[c] and
-  // χ′A[c] = R(χA[c], manager's bless, ΩA hand-off). The handler gates staging on χA[c],
-  // so every staged entry here came from the per-core assigner privilege.
+  // 6d) Apply assign results — GP 12.19: q′c = ((∆(ac)e)q)c and
+  // a′c = R(ac, (e∗a)c, ((∆(ac)e)a)c): both are taken ONLY from the context of the
+  // round-initial assigner ac of core c (another service may ΩB-bless itself a[c] and
+  // then ΩA, but that context never reaches ϕ′[c] or χ′A[c]).
   const authQueueUpdates = new Map<number, Uint8Array>();
   for (const ep of allInvocations) {
     const ar = (ep as any).assignResult as
       | { queues: Map<number, Uint8Array>; assigners: Map<number, bigint> }
       | undefined;
-    if (!ar) continue;
-    for (const [core, qBytes] of ar.queues.entries()) {
-      authQueueUpdates.set(core, qBytes);
-    }
-    for (const [core, newAssigner] of ar.assigners.entries()) {
-      // Manager's bless wins per core (R-function); otherwise the ΩA hand-off applies.
-      if (postState.privileges.assign[core] === chiSnapshot?.assign?.[core]) {
-        postState.privileges.assign[core] = Number(newAssigner);
-        if (DEBUG_ACC) console.log(`[acc:assign] χ_A[${core}] → ${newAssigner}`);
+    for (let core = 0; core < chiAssign.length; core++) {
+      if (ep.serviceId !== chiAssign[core]) continue;
+      const qBytes = ar?.queues.get(core);
+      if (qBytes) authQueueUpdates.set(core, qBytes);
+      // Manager's bless wins per core (R-function); otherwise the owner's hand-off applies.
+      const own = contextAssign(ep, core);
+      if (own !== chiAssign[core] && postState.privileges.assign[core] === chiAssign[core]) {
+        postState.privileges.assign[core] = own;
+        if (DEBUG_ACC) console.log(`[acc:assign] χ_A[${core}] → ${own}`);
       }
     }
   }
