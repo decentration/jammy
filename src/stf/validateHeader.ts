@@ -2,18 +2,20 @@
  * Header validity checks not performed by the individual STFs:
  *   GP 5.2 parent hash, 5.4-5.6 extrinsic hash, 5.7 slot, 5.8 prior state root,
  *   5.9 author index, 6.15 ticket id = Y(HS), 6.16 fallback seal key = HA,
+ *   6.15-6.17 seal HS and entropy source HV signatures,
  *   6.27 epoch marker HE, 6.28 tickets marker HW, 10.20 offenders marker HO.
- * Not checked: the HS / HV signatures (6.15-6.17).
  * Each returns an error string for an invalid block, or null.
  */
 
 import { Block, Header, ExtrinsicData, TicketCodec, AssuranceCodec, SignatureCodec, TicketsMark } from '../types/types';
 import { DiscriminatorCodec, DisputeCodec, PreimageCodec, ReportCodec } from '../codecs';
+import { HeaderCodec } from '../codecs/HeaderCodec';
 import { encodeProtocolInt } from '../codecs/IntegerCodec';
 import { concatAll } from '../codecs/utils';
 import { hash } from '../utils/crypto';
 import { toHex } from '../utils';
 import { ietfVrfOutput } from '../ffi/ring-vrf-ffi/ring_vrf_ffi';
+import { ietfVrfVerify } from '../utils/ietfVrf';
 import { CONTEST_DURATION, EPOCH_LENGTH } from '../consts';
 import { BlockState } from './applyBlockStf';
 import { outsideIn } from './safrole/helpers';
@@ -74,16 +76,23 @@ export function validateHeaderPrior(
   return null;
 }
 
-// Seal key of slot HT against the posterior γ′S and κ′.
-// Signature validity of HS (GP 6.15-6.16) and HV (GP 6.17) is not verified here.
+// Seal key of slot HT against the posterior γ′S and κ′, and the HS / HV signatures.
 export function validateHeaderAuthor(h: Header, post: BlockState): string | null {
   // GP 5.9: HI ∈ NV, HA ≡ κ′[HI]b
   if (h.author_index >= post.kappa.length) return 'author index out of range';
   const ha = post.kappa[h.author_index].bandersnatch;
   const gs = post.gamma_s;
+  const seal = h.seal ?? new Uint8Array(0);
+  // GP C.23: EU(H) is E(H) without the trailing 96-octet seal
+  const full = HeaderCodec.enc(h);
+  const unsigned = full.slice(0, full.length - 96);
+  const eta3 = post.eta[3];
+  const enc = (x: string) => new TextEncoder().encode(x);
   if ('keys' in gs) {
     // GP 6.16: fallback keys ⟹ γ′S[HT mod E] must equal HA = κ′[HI]b
     if (!eq(gs.keys[h.slot % gs.keys.length], ha)) return 'unexpected author';
+    // GP 6.16: HS ∈ V̄^{EU(H)}_{HA}⟨XF ⌢ η′3⟩
+    if (!ietfVrfVerify(ha, concatAll(enc('jam_fallback_seal'), eta3), unsigned, seal)) return 'invalid seal';
   } else {
     // GP 6.15: γ′S ∈ ⟦T⟧ ⟹ iy = Y(HS), i = γ′S[HT]↺
     let y: Uint8Array;
@@ -92,8 +101,19 @@ export function validateHeaderAuthor(h: Header, post: BlockState): string | null
     } catch {
       return 'invalid seal';
     }
-    if (!eq(gs.tickets[h.slot % gs.tickets.length].id, y)) return 'seal does not match ticket';
+    const ticket = gs.tickets[h.slot % gs.tickets.length];
+    if (!eq(ticket.id, y)) return 'seal does not match ticket';
+    // GP 6.15: HS ∈ V̄^{EU(H)}_{HA}⟨XT ⌢ η′3 ⌢ ie⟩
+    if (!ietfVrfVerify(ha, concatAll(enc('jam_ticket_seal'), eta3, Uint8Array.of(ticket.attempt)), unsigned, seal)) return 'invalid seal';
   }
+  // GP 6.17: HV ∈ V̄^{[]}_{HA}⟨XE ⌢ Y(HS)⟩
+  let ys: Uint8Array;
+  try {
+    ys = ietfVrfOutput(seal);
+  } catch {
+    return 'invalid seal';
+  }
+  if (!ietfVrfVerify(ha, concatAll(enc('jam_entropy'), ys), new Uint8Array(0), h.entropy_source)) return 'invalid entropy source';
   return null;
 }
 
