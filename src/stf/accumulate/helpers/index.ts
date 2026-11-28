@@ -155,22 +155,15 @@ export function applyDeferredTransfers(state: AccumulateState, accumulatedOutput
 export function integratePreimages(
   state: AccumulateState,
   ephemerals: AccumulateEphemeral[] = [],
-  priorServiceIds?: Set<number>,
 ) {
-  // GP 12.34-12.39: integrate provided preimages (ΩP) into the target service's state.
-  // For each provide (target s, blob i): add the blob to s's preimage store and mark its
-  // solicited lookup meta (h, z) as provided at the current slot.
-  // GP 12.4: the data "must have been solicited by a service but not yet provided IN THE
-  // PRIOR STATE." A service created THIS block had no prior-state solicitation, so its
-  // provided code is NOT integrated this block — a_l[(c,l)] stays [] (solicited, pending)
-  // and no blob is stored. We therefore skip provides whose target did
-  // not exist in the prior state. (Limitation: an EXISTING service that both solicits and
-  // provides the same (h,z) this block is still integrated; that requires a prior-a_l check
-  // and is not the observed failure mode.)
+  // GP 12.19/12.21: I((d ∪ n) ∖ m, ⋃∆(s)_p) runs at the end of every ∆* round on that round's
+  // posterior accounts, so services created this round are included and ejected ones are not.
+  // A provision lands only if Y holds (12.22): the target still has d[s]_l[(H(i), |i|)] = [].
+  // It sets d[s]_l[(H(i), |i|)] = [τ′] and d[s]_p[H(i)] = i; the footprint a_o is unchanged
+  // (GP 9.8: it counts the lookup key (h, z), not the blob).
   const slot = Number(state.slot ?? 0);
   for (const ep of ephemerals) {
     for (const p of (ep.providedPreimages ?? [])) {
-      if (priorServiceIds && !priorServiceIds.has(p.target)) continue; // created this block → defer
       const acct: any = state.accounts.find(a => a.id === p.target);
       if (!acct) continue;
       const h = hash(p.blob);
@@ -178,27 +171,52 @@ export function integratePreimages(
       const hHex = toHex(h);
       const d = acct.data;
 
-      // 1) add the preimage blob (C3: H(E4(0xFFFFFFFE) ⌢ h[1:29]) → blob)
-      d.preimages ??= [];
-      const haveBlob = d.preimages.some((e: any) =>
-        toHex((e.hash ?? e[0]) instanceof Uint8Array ? (e.hash ?? e[0]) : new Uint8Array(e.hash ?? e[0])) === hHex);
-      if (!haveBlob) d.preimages.push({ hash: h, blob: p.blob });
-
-      // 2) mark the solicited lookup meta (h, z): [] → [slot]
       d.preimage_requests ??= [];
       const req = d.preimage_requests.find((r: any) => {
         const rh = r.key?.hash; const rhHex = rh ? toHex(rh instanceof Uint8Array ? rh : new Uint8Array(rh)) : "";
         return rhHex === hHex && Number(r.key?.length) === z;
       });
+      if (req) {
+        if ((req.value ?? []).length !== 0) continue;
+      } else if (rawLookupLength(d, p.target, h, z) !== 0) {
+        continue;
+      }
+
+      d.preimages ??= [];
+      const haveBlob = d.preimages.some((e: any) =>
+        toHex((e.hash ?? e[0]) instanceof Uint8Array ? (e.hash ?? e[0]) : new Uint8Array(e.hash ?? e[0])) === hHex);
+      if (!haveBlob) d.preimages.push({ hash: h, blob: p.blob });
+      // the blob list later rounds load code and lookups from
+      const roundBlobs = d.preimage_blobs ?? (d.preimages_blob ??= []);
+      if (!roundBlobs.some((e: any) => e.hash && toHex(new Uint8Array(e.hash)) === hHex)) {
+        roundBlobs.push({ hash: h, blob: p.blob });
+      }
+
       if (req) req.value = [slot];
       else d.preimage_requests.push({ key: { hash: h, length: z }, value: [slot] });
-
-      // 3) footprint: a provided preimage adds the blob octets (the lookup meta was already
-      // counted when solicited). bytes += z; items unchanged (lookup already counted ×2).
-      const cur = typeof d.service.bytes === "bigint" ? d.service.bytes : BigInt(d.service.bytes ?? 0);
-      d.service.bytes = cur + BigInt(z);
     }
   }
+}
+
+// Length of d[s]_l[(h, z)] from the raw trie entries C3(s, H(E4(z) ⌢ h)) (GP D.2), or
+// undefined when absent or expunged this block.
+function rawLookupLength(d: any, sid: number, h: Uint8Array, z: number): number | undefined {
+  const deleted = (d._deletedPreimageKeys ?? []) as Array<{ hash: Uint8Array; z: number }>;
+  if (deleted.some(k => k.z === z && compareBytes(k.hash, h) === 0)) return undefined;
+  const raw: [Uint8Array, Uint8Array][] = d._rawC3 ?? [];
+  const e4 = new Uint8Array([z & 0xff, (z >>> 8) & 0xff, (z >>> 16) & 0xff, (z >>> 24) & 0xff]);
+  const hin = new Uint8Array(4 + 32);
+  hin.set(e4, 0); hin.set(h.subarray(0, 32), 4);
+  const hh = hash(hin);
+  const sb = [sid & 0xff, (sid >>> 8) & 0xff, (sid >>> 16) & 0xff, (sid >>> 24) & 0xff];
+  for (const [k, val] of raw) {
+    if (k[0] !== sb[0] || k[2] !== sb[1] || k[4] !== sb[2] || k[6] !== sb[3]) continue;
+    if (k[1] !== hh[0] || k[3] !== hh[1] || k[5] !== hh[2] || k[7] !== hh[3]) continue;
+    let same = true;
+    for (let i = 0; i < 23; i++) if (k[8 + i] !== hh[4 + i]) { same = false; break; }
+    if (same) return val[0] ?? 0;
+  }
+  return undefined;
 }
 
 // export async function pvmAccumulate(

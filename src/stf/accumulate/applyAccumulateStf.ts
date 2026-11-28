@@ -202,6 +202,8 @@ export async function applyAccumulateStf(
 
   // 6) apply intermediate changes
   applyIntermediateChanges(postState, allOutputs, slot);
+  // GP 12.19: d′ = I((d ∪ n) ∖ m, ⋃∆(s)_p) closes each round, before the next round runs
+  integratePreimages(postState, allOutputs);
 
   // 6a) Deferred-transfer delivery ROUNDS (Ψ_T, GP 12.18/12.26-12.30 + B.4):
   //  - recipients are CREDITED before their invocation (GP B.4: the invocation runs against
@@ -243,6 +245,7 @@ export async function applyAccumulateStf(
     }
     if (roundOutputs.length > 0) {
       applyIntermediateChanges(postState, roundOutputs, slot);
+      integratePreimages(postState, roundOutputs);
       // Fold on-transfer gas into the per-service tally (added to accumulate_gas_used).
       for (const [sid, g] of onTransferGas.entries()) {
         const cur = perService.get(sid) ?? { count: 0, gas: 0n };
@@ -351,11 +354,7 @@ export async function applyAccumulateStf(
   // 7) Deferred-transfer credits are applied per delivery round in 6a (GP B.4) — no
   // second credit pass here.
 
-  // 8) integrate new preimages (ΩP provisions from EVERY ∆1 invocation)
-  // GP 12.4: only integrate provides whose target was solicited in the PRIOR state — pass the
-  // set of service IDs that existed before this block so created-this-block targets are deferred.
-  const priorServiceIds = new Set<number>(preState.accounts.map(a => a.id));
-  integratePreimages(postState, allInvocations, priorServiceIds);
+  // 8) ΩP provisions are integrated per round above (GP 12.19)
 
   // π provided_count / provided_size (GP 13.12): the provided statistic is
   // p ▸ ∑(s,d)∈E_P (1, |d|) — i.e. it counts ONLY the block preimages extrinsic E_P
