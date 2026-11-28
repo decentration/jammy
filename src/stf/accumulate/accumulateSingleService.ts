@@ -627,7 +627,7 @@ export async function accumulateSingleService(
 
 
   // GP B.8 collapse function C (checkpoint-taken case): on an exceptional exit
-  // (panic ☇ / out-of-gas ∞) where the service had taken a ΩC checkpoint, the
+  // (Ψ_M's ☇, incl. an unresolved fault F, or ∞) where the service had taken a ΩC checkpoint, the
   // committed context collapses to the EXCEPTIONAL dimension y — the snapshot at the
   // last checkpoint — NOT the full regular dimension. Restore the staged context to
   // that snapshot BEFORE collecting effects, so every downstream output (storage,
@@ -636,7 +636,9 @@ export async function accumulateSingleService(
   // consumed regardless) — actualGasUsed is read from the PVM below, not from here.
   {
     const exitT = pvm.exit?.type;
-    const isExc = exitT === ExitReasonType.OutOfGas || exitT === ExitReasonType.Panic;
+    // GP A.44: Ψ_M maps every exit other than ∎ and ∞ (incl. an unresolved fault) to ☇.
+    const isExc = exitT === ExitReasonType.OutOfGas || exitT === ExitReasonType.Panic ||
+      exitT === ExitReasonType.PageFault;
     const sess = env.acc?.session as any;
     if (isExc && sess?.checkpoint) {
       if (process.env.JAM_DEBUG_ACC === "1") {
@@ -846,7 +848,7 @@ export async function accumulateSingleService(
   // GP B.8 collapse function C: the accumulation context has two dimensions, the
   // regular (x) and the exceptional (y). The exceptional dimension is only ever
   // written by the checkpoint host-call (ΩC). On an exceptional termination —
-  // out-of-gas (∞) or panic (☇) — the committed context collapses to y, NOT x.
+  // out-of-gas (∞) or Ψ_M's ☇ (incl. an unresolved fault F) — the committed context collapses to y, NOT x.
   // With no prior checkpoint, y is still the initial context, so EVERY mutation
   // this service made (storage, transfers, provides, new services, ledger, yield,
   // privilege/core/validator changes) is discarded. Only the gas spent and the
@@ -857,7 +859,8 @@ export async function accumulateSingleService(
   // the corpus and the snapshot does not capture host-staged storage writes. Until
   // then we keep the regular dimension when a checkpoint was taken.
   const isExceptional =
-    exitType === ExitReasonType.OutOfGas || exitType === ExitReasonType.Panic;
+    exitType === ExitReasonType.OutOfGas || exitType === ExitReasonType.Panic ||
+    exitType === ExitReasonType.PageFault; // GP A.44: unresolved fault → ☇
   const checkpointTaken = !!(env.acc?.session as any)?.checkpoint;
   if (isExceptional && !checkpointTaken) {
     if (process.env.JAM_DEBUG_ACC === "1") {

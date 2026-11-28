@@ -336,6 +336,7 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     if (faultAddr >= (state.context?.stackStart ?? 0xFEFDE000)) return false; // above stack
     const pt = state.context?.pageTable;
     if (!pt) return false;
+    if (pt[faultPage]?.read) return false; // GP A.8: read-only page — a write is a genuine fault
     // Map the faulted page
     while (pt.length <= faultPage) pt.push(undefined as any);
     pt[faultPage] = { read: true, write: true };
