@@ -10,7 +10,7 @@ import { HostEnvInterface, makeHostEnv } from "./host/hostEnvInterface";
 import { HostDispatcher } from "./host/types";
 import { Gas } from "../../types";
 import { MapPlanEntry } from "./initializer/types";
-import { ARGS_BASE, STACK_SIZE, STACK_START, STACK_TOP, ZI, ZP, ZZ } from "./host/consts";
+import { ARGS_BASE, ARGS_END, STACK_SIZE, STACK_START, STACK_TOP, ZI, ZP, ZZ } from "./host/consts";
 import { parseProgramContainer } from "./initializer/parseProgamContainer";
 
 
@@ -123,12 +123,6 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   const PAGES = MEM_SIZE / ZP;
 
   const pageTable = createPageTable(PAGES);
-  const IO_BASE_PAGE = IO_BASE >>> 12;             // 0xFEFE0 for 4KiB pages
-  const IO_PAGE_COUNT = IO_SIZE >>> 12;            // 0x00020000 >> 12 = 32 pages
-  mapPages(pageTable, IO_BASE_PAGE, IO_BASE_PAGE + IO_PAGE_COUNT, {
-    read: true,
-    write: true,
-  });
   // program bytes (instructionData)
 
   const heapStartPage = HEAP_START >>> 12;
@@ -166,7 +160,8 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // Calculate stack bounds based on program's stackSizeBytes (A.42 stack layout)
   // Go reference: stack_address := uint32(0xFFFFFFFF) - 2*Z_Z - Z_I - p_s + 1
   //               stack_address_end := stack_address + p_s
-  const programStackSize = Number(opts.stackSizeBytes ?? parts?.stackSizeBytes ?? STACK_SIZE);
+  // GP A.42: the writable stack spans P(s) bytes.
+  const programStackSize = ZP * Math.ceil(Number(opts.stackSizeBytes ?? parts?.stackSizeBytes ?? STACK_SIZE) / ZP);
 
   // GP A.42: stack_address = 2^32 - 1 - 2*ZZ - ZI - stackSize + 1
   const actualStackStart = ((0xFFFFFFFF - 2 * ZZ - ZI - programStackSize + 1) >>> 0);
@@ -180,10 +175,11 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   }
 
   const argsLen = ZI;                       // spec A.7 input zone
-  const argsPStart = ARGS_BASE >>> 12;
-  const argsPEnd = (ARGS_BASE + argsLen - 1) >>> 12;
-  // Args zone must be read-write for services that use it as scratch space
-  mapPages(pageTable, argsPStart, argsPEnd + 1, { read: true, write: true });
+  // GP A.42: arguments are read-only in [2^32 − ZZ − ZI, 2^32 − ZZ − ZI + P(|a|)); the rest
+  // of the input zone is inaccessible.
+  const argsPStart = ARGS_END >>> 12;
+  const argsPages = Math.ceil((opts.args?.length ?? 0) / ZP);
+  mapPages(pageTable, argsPStart, argsPStart + argsPages, { read: true, write: false });
 
   // Debug assist (OFF by default): seed a stack slot with an IO pointer to avoid low-mem reads
   // from zeroed stack words. This changes execution, so it is gated behind JAM_DEBUG_SEED_STACK=1.

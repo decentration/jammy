@@ -100,24 +100,14 @@ function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowM
     }
   }
 
-  // Args band: serve data from addresses >= ARGS_END (0xFEFF0000) within the band.
-  if (argsBand && addr >= ARGS_END && inBand(argsBase, argsBand.length, addr, len)) {
+  // then normal RAM checks; GP A.42: only P(|a|) bytes of the argument zone are readable
+  const badPage = checkAccess(s.context!.pageTable, addr, len, false);
+  if (badPage === undefined && argsBand && addr >= ARGS_END && inBand(argsBase, argsBand.length, addr, len)) {
     const off = addr - argsBase;
     const bytes = argsBand.subarray(off, off + len);
     if (DBG) console.log(`[readBytes:args] addr=0x${addr.toString(16)} off=${off} bytes=[${Array.from(bytes).join(',')}]`);
     return { bytes, state: s };
   }
-
-  // IO CHECK
-  if (isIoAddr(addr)) {
-    if (!ctx.ioBuffer) return { state: triggerFaultWithDetail(s, addr >>> 12) };
-    const off = (addr - IO_BASE) >>> 0;
-    if ((off + len) > ctx.ioBuffer.length) return { state: triggerFaultWithDetail(s, addr >>> 12) };
-    return { bytes: ctx.ioBuffer.subarray(off, off + len), state: s };
-  }
-
-  // then normal RAM checks
-  const badPage = checkAccess(s.context!.pageTable, addr, len, false);
   if (DBG) console.log(`[readBytes:ram] addr=0x${addr.toString(16)} len=${len} badPage=${badPage} memLen=${s.memory?.length}`);
   if (badPage !== undefined) return { state: triggerFaultWithDetail(s, badPage) };
   if (addr >= 0 && (addr + len) <= s.memory.length) {
@@ -201,15 +191,6 @@ function writeBytesImpl(s: InterpreterState, addr: number, buf: Uint8Array, allo
     // Writes to this zone cause a page fault, which exits the PVM with Panic.
     if (DBG) console.log(`[writeBytes:args] FAULT (read-only) addr=0x${addr.toString(16)} len=${buf.length}`);
     return triggerFaultWithDetail(s, addr >>> 12);
-  }
-
-  // IO CHECK
-  if (isIoAddr(addr)) {
-    if (!ctx.ioBuffer) return triggerFaultWithDetail(s, addr >>> 12);
-    const off = (addr - IO_BASE) >>> 0;
-    if ((off + buf.length) > ctx.ioBuffer.length) return triggerFaultWithDetail(s, addr >>> 12);
-    ctx.ioBuffer.set(buf, off);
-    return s;
   }
 
   // then normal RAM checks

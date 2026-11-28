@@ -1,4 +1,4 @@
-import { isInArgsBand, isInStackBand, PAGE_SIZE, ZZ } from "./host/consts";
+import { PAGE_SIZE, ZZ } from "./host/consts";
 import { HostEnvInterface } from "./host/hostEnvInterface";
 import { PageTable, PageMeta } from "./types";
 
@@ -54,22 +54,8 @@ export function checkAccess(
   len = len >>> 0;
   const end = (addr + len - 1) >>> 0; // inclusive end
 
-  // ---- IO WINDOW FAST PATH ----
-  // Any access fully inside [IO_BASE, IO_LIMIT) is allowed.
-  if (addr >= IO_BASE && end < IO_LIMIT) {
-    return undefined;
-  }
-
-  // ---- SPEC BANDS FAST-PATH ----
-  // Stack band: allow both reads and writes
-  if (isInStackBand(addr, len)) {
-    return undefined;
-  }
-  // Args band: allow reads, deny writes
-  if (isInArgsBand(addr, len)) {
-    return isWrite ? ((addr >>> 12) as number) : undefined;
-  }
-
+  // GP A.42: the stack and argument pages are in the page table like any other; every
+  // other address in the high zone is inaccessible.
   const firstPage = addr >>> 12;
   const lastPage = end >>> 12;
 
