@@ -81,7 +81,11 @@ export async function applyAccumulateStf(
   // 5) ∆+ rounds (GP 12.18): each round takes the gas-bounded prefix of the remaining R∗
   // together with the deferred transfers emitted by the previous round
   let pendingTransfers: any[] = [];
-  while (accumulatable.length || pendingTransfers.length) {
+  // f = χ_Z in the first round only, the recursion passes {} (GP 12.18, 12.25)
+  let freeAccumulation: { id: number; gas: bigint }[] = (postState.privileges.always_acc ?? [])
+    .map((e: any) => ({ id: Number(e.id), gas: coerceU64(e.gas) ?? 0n }));
+  const authQueueUpdates = new Map<number, Uint8Array>();
+  while (accumulatable.length || pendingTransfers.length || freeAccumulation.length) {
 
     // 5a)  pick a gas-bounded prefix (12.16)
     const { acceptedReports, leftoverReports } = chunkAccumulatableReportsByGas(accumulatable, blockGasLimit);
@@ -93,8 +97,8 @@ export async function applyAccumulateStf(
         "blockGas:", String(blockGasLimit));
     }
 
-    // n = |t| + i = 0 => done (GP 12.18)
-    if (acceptedReports.length === 0 && pendingTransfers.length === 0) break;
+    // n = |t| + i + |f| = 0 => done (GP 12.18)
+    if (acceptedReports.length === 0 && pendingTransfers.length === 0 && freeAccumulation.length === 0) break;
 
     // Credit every recipient of this round's transfers before any invocation (GP B.9 ΨA)
     const roundTransfers = pendingTransfers;
@@ -111,7 +115,9 @@ export async function applyAccumulateStf(
       slot,
       postState.entropy,
       roundTransfers,
+      freeAccumulation,
     );
+    freeAccumulation = [];
 
     // Per-service stats from actual gas
     // GP A.44
@@ -150,6 +156,7 @@ export async function applyAccumulateStf(
     // accumulated again in a later round sees this round's changes.
     applyIntermediateChanges(postState, batchResults, slot);
     integratePreimages(postState, batchResults);
+    applyRoundPrivileges(batchResults);
 
     // const g = (x: any) => (x !== undefined && x !== null) ? (coerceU64(x) ?? 0n) : 0n;
 
@@ -206,94 +213,91 @@ export async function applyAccumulateStf(
     accumulatable = leftoverReports;
   }
 
-  // 6) intermediate changes and transfer deliveries are applied per round above (GP 12.19)
+  // 6) GP 12.19 per round: e∗ = ∆(m)e, (m′, z′) = e∗(m,z), a′/v′/r′ by R against the round-initial
+  // χ, i′ = (∆(v)e)i and q′c = ((∆(ac)e)q)c; the next round runs on this posterior χ (12.18).
+  function applyRoundPrivileges(allInvocations: AccumulateEphemeral[]) {
+    // Round-initial χ snapshot: GP 12.19's R-function gates each privilege field on the
+    // ROUND-INITIAL owner (v′ = R(v, …) with v = pre-bless χV), so the gates below must not
+    // observe this round's own bless application.
+    const chiSnapshot = structuredClone(postState.privileges);
 
-
-  // All ∆1 invocations — the work rounds AND the Ψ_T transfer rounds — contribute their
-  // staged privilege/preimage results equally (GP 12.18: every round is a full ∆1).
-  const allInvocations = allOutputs;
-  // Round-initial χ snapshot: GP 12.19's R-function gates each privilege field on the
-  // ROUND-INITIAL owner (v′ = R(v, …) with v = pre-bless χV), so the gates below must not
-  // observe this block's own bless application.
-  const chiSnapshot = structuredClone(postState.privileges);
-
-  // 6b) Apply bless result to χ (privileges) — GP 12.27/12.19
-  // ONLY the manager privilege (χ_m) may bless the full tuple; the R-function additionally
-  // lets the OWNER of χ_v / χ_r hand off their OWN field when the manager didn't change it
-  // (GP 12.20: "privileges are owned").
-  const managerId = chiSnapshot?.bless;
-  const chiAssign: number[] = chiSnapshot?.assign ?? [];
-  // An invocation's posterior (xe)a[c]: ΩB replaces the whole vector (clearing earlier ΩA
-  // hand-offs), a later ΩA on core c replaces entry c; otherwise the round-initial χA[c].
-  const contextAssign = (ep: any, c: number): number => {
-    const handoff = ep.assignResult?.assigners?.get(c);
-    if (handoff !== undefined) return Number(handoff);
-    return ep.blessResult ? ep.blessResult.assign[c] : chiAssign[c];
-  };
-  for (const ep of allInvocations) {
-    if (ep.serviceId !== managerId) continue;
-    const xe = ep as any;
-    const br = xe.blessResult;
-    if (br) {
-      postState.privileges = {
-        bless: br.manager,
-        assign: br.assign.map((_: number, c: number) => contextAssign(xe, c)),
-        designate: br.designate,
-        register: br.register,
-        always_acc: (br.alwaysAcc ?? []).map((e: any) => ({ id: e.id, gas: e.gas })),
-      };
-      if (DEBUG_ACC) console.log(`[acc:bless] Applied: m=${br.manager} v=${br.designate} r=${br.register} assign=[${br.assign}] always_acc=${br.alwaysAcc?.length ?? 0}`);
-      break; // Only one bless per block
+    // 6b) Apply bless result to χ (privileges) — GP 12.27/12.19
+    // ONLY the manager privilege (χ_m) may bless the full tuple; the R-function additionally
+    // lets the OWNER of χ_v / χ_r hand off their OWN field when the manager didn't change it
+    // (GP 12.20: "privileges are owned").
+    const managerId = chiSnapshot?.bless;
+    const chiAssign: number[] = chiSnapshot?.assign ?? [];
+    // An invocation's posterior (xe)a[c]: ΩB replaces the whole vector (clearing earlier ΩA
+    // hand-offs), a later ΩA on core c replaces entry c; otherwise the round-initial χA[c].
+    const contextAssign = (ep: any, c: number): number => {
+      const handoff = ep.assignResult?.assigners?.get(c);
+      if (handoff !== undefined) return Number(handoff);
+      return ep.blessResult ? ep.blessResult.assign[c] : chiAssign[c];
+    };
+    for (const ep of allInvocations) {
+      if (ep.serviceId !== managerId) continue;
+      const xe = ep as any;
+      const br = xe.blessResult;
+      if (br) {
+        postState.privileges = {
+          bless: br.manager,
+          assign: br.assign.map((_: number, c: number) => contextAssign(xe, c)),
+          designate: br.designate,
+          register: br.register,
+          always_acc: (br.alwaysAcc ?? []).map((e: any) => ({ id: e.id, gas: e.gas })),
+        };
+        if (DEBUG_ACC) console.log(`[acc:bless] Applied: m=${br.manager} v=${br.designate} r=${br.register} assign=[${br.assign}] always_acc=${br.alwaysAcc?.length ?? 0}`);
+        break; // one ∆(m) per round
+      }
     }
-  }
-  // R-function self-handoff for χ_v / χ_r: owner's own bless applies iff the manager left
-  // the field unchanged (GP 12.20 R(o,a,b) = b if a = o else a).
-  for (const ep of allInvocations) {
-    const br = (ep as any).blessResult;
-    if (!br || ep.serviceId === managerId) continue;
-    if (ep.serviceId === chiSnapshot?.designate
-        && postState.privileges.designate === chiSnapshot.designate) {
-      postState.privileges.designate = br.designate;
-      if (DEBUG_ACC) console.log(`[acc:bless-handoff] χ_v owner ${ep.serviceId} → ${br.designate}`);
+    // R-function self-handoff for χ_v / χ_r: owner's own bless applies iff the manager left
+    // the field unchanged (GP 12.20 R(o,a,b) = b if a = o else a).
+    for (const ep of allInvocations) {
+      const br = (ep as any).blessResult;
+      if (!br || ep.serviceId === managerId) continue;
+      if (ep.serviceId === chiSnapshot?.designate
+          && postState.privileges.designate === chiSnapshot.designate) {
+        postState.privileges.designate = br.designate;
+        if (DEBUG_ACC) console.log(`[acc:bless-handoff] χ_v owner ${ep.serviceId} → ${br.designate}`);
+      }
+      if (ep.serviceId === chiSnapshot?.register
+          && postState.privileges.register === chiSnapshot.register) {
+        postState.privileges.register = br.register;
+        if (DEBUG_ACC) console.log(`[acc:bless-handoff] χ_r owner ${ep.serviceId} → ${br.register}`);
+      }
     }
-    if (ep.serviceId === chiSnapshot?.register
-        && postState.privileges.register === chiSnapshot.register) {
-      postState.privileges.register = br.register;
-      if (DEBUG_ACC) console.log(`[acc:bless-handoff] χ_r owner ${ep.serviceId} → ${br.register}`);
-    }
-  }
 
-  // 6c) Apply designate result to ι (validator queue) — GP B (ΩD), 12.19 i′ = (∆(v)e)i.
-  // The handler already gates on χ_v (HUH otherwise); gate here on the ROUND-INITIAL χ_v.
-  const designatorId = chiSnapshot?.designate;
-  for (const ep of allInvocations) {
-    if (ep.serviceId !== designatorId) continue;
-    const dr = (ep as any).designateResult as Uint8Array | undefined;
-    if (dr && dr.length >= VALIDATOR_COUNT * 336) {
-      postState.validatorQueue = ValidatorsInfoCodec.dec(dr);
-      if (DEBUG_ACC) console.log(`[acc:designate] svc=${ep.serviceId} applied ${postState.validatorQueue.length} validator keys to ι`);
-      break; // Only the designator's designate is committed
+    // 6c) Apply designate result to ι (validator queue) — GP B (ΩD), 12.19 i′ = (∆(v)e)i.
+    // The handler already gates on χ_v (HUH otherwise); gate here on the ROUND-INITIAL χ_v.
+    const designatorId = chiSnapshot?.designate;
+    for (const ep of allInvocations) {
+      if (ep.serviceId !== designatorId) continue;
+      const dr = (ep as any).designateResult as Uint8Array | undefined;
+      if (dr && dr.length >= VALIDATOR_COUNT * 336) {
+        postState.validatorQueue = ValidatorsInfoCodec.dec(dr);
+        if (DEBUG_ACC) console.log(`[acc:designate] svc=${ep.serviceId} applied ${postState.validatorQueue.length} validator keys to ι`);
+        break; // Only the designator's designate is committed
+      }
     }
-  }
 
-  // 6d) Apply assign results — GP 12.19: q′c = ((∆(ac)e)q)c and
-  // a′c = R(ac, (e∗a)c, ((∆(ac)e)a)c): both are taken ONLY from the context of the
-  // round-initial assigner ac of core c (another service may ΩB-bless itself a[c] and
-  // then ΩA, but that context never reaches ϕ′[c] or χ′A[c]).
-  const authQueueUpdates = new Map<number, Uint8Array>();
-  for (const ep of allInvocations) {
-    const ar = (ep as any).assignResult as
-      | { queues: Map<number, Uint8Array>; assigners: Map<number, bigint> }
-      | undefined;
-    for (let core = 0; core < chiAssign.length; core++) {
-      if (ep.serviceId !== chiAssign[core]) continue;
-      const qBytes = ar?.queues.get(core);
-      if (qBytes) authQueueUpdates.set(core, qBytes);
-      // Manager's bless wins per core (R-function); otherwise the owner's hand-off applies.
-      const own = contextAssign(ep, core);
-      if (own !== chiAssign[core] && postState.privileges.assign[core] === chiAssign[core]) {
-        postState.privileges.assign[core] = own;
-        if (DEBUG_ACC) console.log(`[acc:assign] χ_A[${core}] → ${own}`);
+    // 6d) Apply assign results — GP 12.19: q′c = ((∆(ac)e)q)c and
+    // a′c = R(ac, (e∗a)c, ((∆(ac)e)a)c): both are taken ONLY from the context of the
+    // round-initial assigner ac of core c (another service may ΩB-bless itself a[c] and
+    // then ΩA, but that context never reaches ϕ′[c] or χ′A[c]).
+    for (const ep of allInvocations) {
+      const ar = (ep as any).assignResult as
+        | { queues: Map<number, Uint8Array>; assigners: Map<number, bigint> }
+        | undefined;
+      for (let core = 0; core < chiAssign.length; core++) {
+        if (ep.serviceId !== chiAssign[core]) continue;
+        const qBytes = ar?.queues.get(core);
+        if (qBytes) authQueueUpdates.set(core, qBytes);
+        // Manager's bless wins per core (R-function); otherwise the owner's hand-off applies.
+        const own = contextAssign(ep, core);
+        if (own !== chiAssign[core] && postState.privileges.assign[core] === chiAssign[core]) {
+          postState.privileges.assign[core] = own;
+          if (DEBUG_ACC) console.log(`[acc:assign] χ_A[${core}] → ${own}`);
+        }
       }
     }
   }

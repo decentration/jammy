@@ -24,6 +24,7 @@ export async function accumulateAcceptedReports(
   slot: number,
   entropy?: Uint8Array,
   transfers: any[] = [],           // deferred transfers delivered this round (GP 12.18)
+  freeAccumulation: { id: number; gas: bigint }[] = [], // f: free-gas services of this round (GP 12.18)
 ): Promise<{
   updatedPostState: AccumulateState;
   accumulatedOutputs: AccumulateEphemeral[];
@@ -84,6 +85,11 @@ export async function accumulateAcceptedReports(
   for (const dest of transfersByDest.keys()) {
     if (!serviceAggregates.has(dest)) serviceAggregates.set(dest, { items: [], reportContexts: [], reportHashes: [] });
   }
+  // GP 12.19: s also holds K(f); ∆1 adds U(f_s, 0) to the gas (12.24)
+  const freeGas = new Map(freeAccumulation.map(e => [e.id, e.gas] as [number, bigint]));
+  for (const id of freeGas.keys()) {
+    if (!serviceAggregates.has(id)) serviceAggregates.set(id, { items: [], reportContexts: [], reportHashes: [] });
+  }
 
   // 2) Invoke ∆1 (single-service accumulation) once per service (12.24), iterating the set s
   // in ascending service id (GP 3.7.1), so t′ = [∆(s)_t | s ← s] is in sender-id order (12.19)
@@ -99,7 +105,7 @@ export async function accumulateAcceptedReports(
       blockGasLimit,
       agg.reportContexts,    // Per-item report contexts (aligned with items)
       entropy,               // 32-byte entropy for FETCH sel=1
-      xfers ? { transfers: xfers } : undefined,
+      { transfers: xfers, freeGas: freeGas.get(serviceId) },
     );
 
     // no code and no items: u = 0 and N = 0, so not in S (GP 12.29); the credit is kept

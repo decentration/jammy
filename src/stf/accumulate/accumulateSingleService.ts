@@ -70,6 +70,7 @@ export async function accumulateSingleService(
     transfers?: Array<{ src: number; dest: number; amount: bigint; gasLimit: bigint; memo?: Uint8Array }>;
     entryPoint?: bigint;           // ENTRY_ON_TRANSFER for the Ψ_T (on-transfer) invocation
     gas?: bigint;                  // explicit gas budget (sum of transfer gas limits) for on_transfer
+    freeGas?: bigint;              // U(f_s, 0): free gas of an always-accumulate service this round
   },
 ): Promise<AccumulateEphemeral> {
   const xferList = opts?.transfers ?? [];
@@ -478,9 +479,8 @@ export async function accumulateSingleService(
   // is folded into the main accumulate invocation here (the on-transfer pass carries Σ(t_g)).
   // Note: every current conformance vector and corpus trace has an empty χ_Z, so this term
   // resolves to 0 in practice — it is GP-fidelity hardening, not a behaviour change today.
-  const alwaysAccGas = (state.privileges?.always_acc ?? [])
-    .filter((e: any) => Number(e.id) === serviceId)
-    .reduce((sum: bigint, e: any) => sum + (coerceU64(e.gas) ?? 0n), 0n);
+  // f is χ_Z in the first round of ∆+ and {} afterwards (GP 12.18), so it comes from the caller
+  const alwaysAccGas = opts?.freeGas ?? 0n;
   const advertised = isOnTransfer
     ? (opts?.gas ?? xferList.reduce((sum, t) => sum + (t.gasLimit ?? 0n), 0n))
     : alwaysAccGas + serviceItems.reduce((sum: bigint, it: any) => sum + (coerceU64(it.accumulate_gas) ?? 0n), 0n)
