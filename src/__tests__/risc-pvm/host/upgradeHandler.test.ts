@@ -50,7 +50,7 @@ describe("ΩU upgrade handler", () => {
     expect(staged.gasAccumulate).toBe(123n);
     expect(staged.gasOnTransfer).toBe(456n);
     expect(staged.rootCodeHash).toBe(
-      BigInt("0x" + Buffer.from(codeHash).reverse().toString("hex"))
+      BigInt("0x" + Buffer.from(codeHash).toString("hex"))
     );
     expect(st.exit?.type).toBe(ExitReasonType.Panic);
   });

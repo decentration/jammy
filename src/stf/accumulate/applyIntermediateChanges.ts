@@ -270,24 +270,21 @@ export function applyIntermediateChanges(
         if (existing) {
           // Update existing account balance
           existing.data.service.balance = acct.balance ?? 0n;
-          // GP ΩU (upgrade, sel 19): a service may change its own min_item_gas (g) and
-          // min_memo_gas (m). The staged ServiceAccount carries gasAccumulate/gasOnTransfer
-          // (loaded from the committed header for non-upgraders, so this is a no-op there;
-          // only an actual upgrade changes them). These are plain bigints — no endianness
-          // concern, unlike code_hash. (code_hash via ΩU is not applied here yet: rootCodeHash
-          // is BE-loaded for committed services but LE for upgrade-staged ones — see
-          // upgradeHandler u256FromLE vs the load path — so a blind reconstruction would
-          // corrupt non-upgraders' hashes. No corpus trace yet needs the code_hash change.)
+          // GP ΩU (upgrade, sel 19): a service may change its own code hash (c), min_item_gas (g)
+          // and min_memo_gas (m). The staged ServiceAccount carries them as loaded from the
+          // committed header for non-upgraders, so this is a no-op there.
           if (acct.gasAccumulate !== undefined)
             existing.data.service.min_item_gas = acct.gasAccumulate;
           if (acct.gasOnTransfer !== undefined)
             existing.data.service.min_memo_gas = acct.gasOnTransfer;
+          if (typeof acct.rootCodeHash === "bigint")
+            existing.data.service.code_hash = new Uint8Array(Buffer.from(acct.rootCodeHash.toString(16).padStart(64, "0"), "hex"));
         } else if (sid !== ep.serviceId) {
           // NEW-created service — build full AccountItem from PVM ServiceAccount
           const codeHashBytes = new Uint8Array(32);
           if (typeof acct.rootCodeHash === "bigint") {
             const hex = acct.rootCodeHash.toString(16).padStart(64, "0");
-            for (let i = 0; i < 32; i++) codeHashBytes[31 - i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+            for (let i = 0; i < 32; i++) codeHashBytes[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
           }
           // Build raw C3 entries for the new service's inner data
           const rawC3: [Uint8Array, Uint8Array][] = [];

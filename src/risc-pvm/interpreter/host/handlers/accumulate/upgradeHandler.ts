@@ -1,4 +1,4 @@
-import { fromLE, readBytes } from "../../../instructions/helpers";
+import { readBytes } from "../../../instructions/helpers";
 import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import {  HASH_BYTES, OK, SVC_ID } from "../../consts";
@@ -6,15 +6,6 @@ import { finish, zeroService } from "../../helpers";
 import { HostEnvInterface } from "../../hostEnvInterface";
 import { HostCallHandler, ServiceAccount } from "../../types";
 import { getMergedXs, stageAccount } from "./helpers";
-
-const u256FromLE = (u8: Uint8Array): bigint => {
-  let v = 0n;
-  for (let i = 0; i < u8.length; i++) {
-    v |= BigInt(u8[i]) << (8n * BigInt(i));
-  }
-  return v;
-};
-
 
 // ΩU – updgrade (selector 19)
 export const upgradeHandler: HostCallHandler = (s, _id, env) => {
@@ -33,7 +24,8 @@ export const upgradeHandler: HostCallHandler = (s, _id, env) => {
   const { bytes: hash, state: s1 } = readBytes(s, off, HASH_BYTES);
   if (!hash) return { state: s1, ok: true }; // propagate page fault from readBytes
 
-  const cBig = u256FromLE(hash);
+  // same byte order as the account load path and info: the raw 32 hash bytes, big-endian
+  const cBig = BigInt("0x" + Buffer.from(hash).toString("hex"));
 
   // effective xs view (staged-over-committed); create zeroed if missing
   const xs = getMergedXs(env) ?? zeroService();

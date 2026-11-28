@@ -65,7 +65,7 @@ export const newHandler: HostCallHandler = (s, _id, env) => {
     storage:       new Map(),
     preimages:     new Map(),
     lookupStorage: new Map(),
-    rootCodeHash:  BigInt("0x" + Buffer.from(hash).reverse().toString("hex")),
+    rootCodeHash:  BigInt("0x" + Buffer.from(hash).toString("hex")),
     balance:       at,                       // GP: initial balance = at (the new account's threshold)
     gasAccumulate: gasAcc,
     gasOnTransfer: gasTrans,
