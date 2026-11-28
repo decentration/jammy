@@ -25,6 +25,8 @@ export interface HostEnvInterface {
   // Fuzzer raw-C3 fallback for the preimage-availability dict a_l (ΩQ/ΩL): returns the
   // timeslot sequence for (hash, length) by forward-computing C3(s, H(E4(z) ⌢ h)).
   queryAvailability?: (hash: Uint8Array, length: number) => number[] | undefined;
+  // Same fallback for another service's a_l (ΩJ reads the eject target's d_l).
+  queryAvailabilityOf?: (serviceId: bigint, hash: Uint8Array, length: number) => number[] | undefined;
   lookupPreimage?: (hash: Uint8Array, targetId?: bigint) => Uint8Array | undefined;  // ΩL provides ap[...] value (scoped to the target service's own a_p — GP ΩL)
   getInfo?: (id: bigint) => any; // t in ΩI
   encodeInfo?: (info: any) => Uint8Array; // m in ΩI

@@ -1,4 +1,4 @@
-import { readBytes } from "../../../instructions/helpers";
+import { readBytes, toLE } from "../../../instructions/helpers";
 import { checkAccess } from "../../../memory";
 import { ExitReasonType } from "../../../types";
 import { HASH_BYTES, SVC_ID, WHO, HUH, OK, D } from "../../consts";
@@ -81,7 +81,16 @@ export const ejectHandler: HostCallHandler = (s, _id, env) => {
 
   // GATE: (h,l) ∉ dl -> HUH — preimage must exist in lookup
   const hHex = Buffer.from(h).toString("hex");
-  const tuple = dService.ledger?.get(hHex)?.get(l);
+  let tuple = dService.ledger?.get(hHex)?.get(l);
+  // Fuzzer raw-C3 path: the target's d_l is only held in its raw trie entries.
+  if (!tuple && env.queryAvailabilityOf) {
+    const ts = env.queryAvailabilityOf(ejectId, h, l);
+    if (ts) {
+      const buf = new Uint8Array(ts.length * 8);
+      for (let i = 0; i < ts.length; i++) buf.set(toLE(BigInt(ts[i]), 8), i * 8);
+      tuple = buf;
+    }
+  }
   // GP B.7 OK gate is a pattern match: d_l[h,l] = [x,y] — EXACTLY a 2-element timeslot list
   // (2×8 = 16 bytes). A 1-element [x] (available) or 3-element [x,y,z] (forgotten then
   // re-made-available, GP 9.5) does NOT match [x,y] → falls to the final `otherwise → HUH`.

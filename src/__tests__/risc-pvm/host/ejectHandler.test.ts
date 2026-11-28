@@ -7,6 +7,11 @@ import { DesignationEntry, EjectWitnessTuple, ServiceAccount, DESIGNATION_ROLE_E
 import { le32, le32ToBigInt, le64, makeBlob, makePayer, mkService } from "./helpers";
 import { toLE } from "../../../risc-pvm/interpreter/instructions/helpers";
 import { ledgerPut } from "../../../risc-pvm/interpreter/host/handlers/accumulate/helpers";
+import { rawLookupStatus } from "../../../stf/accumulate/helpers/rawLookupStatus";
+import { makeStateKey } from "../../../state/serialization/key";
+import { concatAll } from "../../../codecs";
+import { hash } from "../../../utils/crypto";
+import { u32 } from "scale-ts";
 
 const HEAP = 0x18000;
 const NOW  = 1_000_000n;  // t
@@ -236,5 +241,46 @@ describe("ΩJ eject handler", () => {
     expect(deleted).toBeDefined();
     expect(deleted!.has(dId)).toBe(true);
     expect(deltas.has(dId)).toBe(false);
+  });
+
+  // Fuzzer raw-C3 path: d_l[(h,l)] is only in d's raw trie entries, key C3(d, H(E4(l) ⌢ h)),
+  // value E(↕[E4(x), E4(y)]); d.ledger is empty.
+  function rawEjectCase(deleted: boolean) {
+    const xsId = SVC_ID;
+    const dId  = 42n;
+    const xs = mkService(xsId, 0n, 10n);
+    const d  = mkService(dId, 0n, 7n);
+    (d as any).storageItems = 2;
+    (d as any).storedOctets = 81n; // l = 0
+    const env = makeHostEnv({
+      now: 10_000_000n,
+      accounts: new Map<bigint, ServiceAccount>([[xsId, xs], [dId, d]]),
+    });
+    env.acc.allocator.env.currentServiceId = xsId;
+
+    const h = new Uint8Array(HASH_BYTES).map((_, i) => (i * 7) & 0xff);
+    const key = makeStateKey(u32.enc(Number(dId)), hash(concatAll(u32.enc(0), h)));
+    const dData: any = { _rawC3: [[key, Uint8Array.of(2, ...le32(0), ...le32(1))]] };
+    // forget expunged (h,l) in an earlier invocation this block
+    if (deleted) dData._deletedPreimageKeys = [{ hash: h, z: 0 }];
+    env.queryAvailabilityOf = (sid, hh, z) => sid === dId ? rawLookupStatus(dData, hh, z) : undefined;
+
+    const mem = new Uint8Array(1 << 20);
+    mem.set(h, HEAP);
+    const st = runBlob(makeBlob(prog(dId, HEAP), bitmask), GAS, { env, heapPointer: 0x19000, memInit: mem, strictVm: false });
+    return { st, env, dId };
+  }
+
+  it("raw lookup entry [x,y] with y < t-D -> OK and d is tombstoned", () => {
+    const { st, env, dId } = rawEjectCase(false);
+    expect(st.registers[7]).toBe(OK);
+    expect((env.acc.allocator.env as any).deleted?.has(dId)).toBe(true);
+  });
+
+  it("raw lookup entry expunged earlier this block -> HUH and d stays", () => {
+    const { st, env, dId } = rawEjectCase(true);
+    expect(st.registers[7]).toBe(HUH);
+    expect((env.acc.allocator.env as any).deleted?.has(dId) ?? false).toBe(false);
+    expect(env.getService(dId)).toBeDefined();
   });
 });

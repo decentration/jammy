@@ -10,6 +10,7 @@ import { ZI, BS, BI, BL } from "../../risc-pvm/interpreter/host/consts";
 import { computeInitialAllocIndex, checkAlloc } from "../../risc-pvm/interpreter/host/helpers";
 import { runServicePvm } from "./helpers/runServicePvm";
 import { computeThresholdBalance } from "./helpers";
+import { rawLookupDeleted, rawLookupStatus } from "./helpers/rawLookupStatus";
 import { encodeProtocolInt } from "../../codecs/IntegerCodec";
 import { buildAccumulateInputSequence } from "../../codecs/InputSequenceCodec";
 import { ENTRY_ACCUMULATE, ENTRY_ON_TRANSFER } from "../../risc-pvm/interpreter/initializer/initRegisters";
@@ -430,6 +431,8 @@ export async function accumulateSingleService(
           return tsm;
         }
       }
+      // An expunge committed by an earlier invocation this block leaves the raw value stale.
+      if (rawLookupDeleted(svc.data, h32, z)) return undefined;
       const hin = concatAll(u32.enc(z >>> 0), h32.subarray(0, 32));
       const hh = hash(hin);
       const c3Key = Buffer.from(hh.subarray(0, 27)).toString("hex");
@@ -462,6 +465,11 @@ export async function accumulateSingleService(
       return c3StorageMap.get(c3Key);
     };
   }
+
+  // ΩJ reads the eject target's d_l, which on the fuzzer raw-C3 path is only in the target's
+  // raw trie entries (minus entries expunged earlier this block).
+  env.queryAvailabilityOf = (sid: bigint, h32: Uint8Array, z: number): number[] | undefined =>
+    rawLookupStatus(state.accounts.find(a => BigInt(a.id) === sid)?.data, h32, z);
 
   // Gas budget: for accumulate, the sum of advertised per-item gas; for on-transfer, the
   // sum of the transfers' gas limits (GP 12.26-12.30).
