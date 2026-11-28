@@ -24,6 +24,7 @@ import {
   TAG_IMPORT_BLOCK,
   TAG_GET_STATE,
   FEATURE_ANCESTRY,
+  FEATURE_FORKS,
   FuzzerMessage,
   PeerInfo,
   InitializeMsg,
@@ -57,6 +58,19 @@ interface SessionState {
   stateRoot: Uint8Array | null;
   // Header hash of the current head, H(E(H))
   headHash: Uint8Array | null;
+  // The head's parent, so a sibling of the head can be imported (simple forking)
+  parent: ParentSnapshot | null;
+}
+
+// Held only as serialized KVs (own copies); the State is rebuilt from them on use
+interface ParentSnapshot {
+  kvs: [Uint8Array, Uint8Array][];
+  stateRoot: Uint8Array;
+  headHash: Uint8Array;
+}
+
+function copyKvs(kvs: [Uint8Array, Uint8Array][]): [Uint8Array, Uint8Array][] {
+  return kvs.map(([k, v]) => [k.slice(), v.slice()] as [Uint8Array, Uint8Array]);
 }
 
 /**
@@ -69,6 +83,7 @@ function handleConnection(socket: net.Socket): void {
     kvs: [],
     stateRoot: null,
     headHash: null,
+    parent: null,
   };
 
   let buffer = new Uint8Array(0);
@@ -142,7 +157,7 @@ async function handleMessage(session: SessionState, msg: FuzzerMessage): Promise
 
 function handlePeerInfo(session: SessionState, remote: PeerInfo): Uint8Array {
   // Negotiate features via bitwise AND
-  session.features = remote.fuzz_features & FEATURE_ANCESTRY;
+  session.features = remote.fuzz_features & (FEATURE_ANCESTRY | FEATURE_FORKS);
 
   console.log(`[fuzzer] Handshake with ${remote.app_name} v${remote.app_version.major}.${remote.app_version.minor}.${remote.app_version.patch}`);
   console.log(`[fuzzer] JAM version: ${remote.jam_version.major}.${remote.jam_version.minor}.${remote.jam_version.patch}`);
@@ -179,6 +194,7 @@ function handleInitialize(
   const { root } = computeMerkleRoot32(kvs32);
   session.stateRoot = root;
   session.headHash = hash(HeaderCodec.enc(init.header));
+  session.parent = null;
 
   console.log(`[fuzzer] State root: ${toHex(root)}`);
   return encodeStateRoot(root);
@@ -199,11 +215,18 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
   try {
     console.log(`[fuzzer] ImportBlock: slot=${block.header.slot}`);
 
+    // Simple forking: the block extends either the head or the head's parent
+    const parent = session.parent;
+    const onParent = parent !== null && toHex(block.header.parent) === toHex(parent.headHash);
+    const preState = onParent ? deserializeState(copyKvs(parent.kvs)) : session.state;
+    const preRoot = onParent ? parent.stateRoot : session.stateRoot;
+    const preHash = onParent ? parent.headHash : session.headHash;
+
     // Convert State → BlockState for STF processing
-    const blockState = stateToBlockState(session.state);
+    const blockState = stateToBlockState(preState);
     const blockInput = blockToBlockInput(block);
 
-    const priorInvalid = validateHeaderPrior(block, session.headHash, blockState.tau, session.stateRoot);
+    const priorInvalid = validateHeaderPrior(block, preHash, blockState.tau, preRoot);
     if (priorInvalid) return reject(priorInvalid);
 
     // Run all 9 STFs in GP order
@@ -218,7 +241,7 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     }
 
     // Convert BlockState back to State
-    const state = blockStateToState(result.postState, session.state);
+    const state = blockStateToState(result.postState, preState);
 
     // Re-serialize state to KVs and compute new state root
     const kvs = serializeState(state);
@@ -232,6 +255,10 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     const { root } = computeMerkleRoot32(kvs32);
     const headHash = hash(HeaderCodec.enc(block.header));
 
+    // A block on the head makes the old head the parent; a sibling keeps the parent
+    if (!onParent && (session.features & FEATURE_FORKS) && preHash) {
+      session.parent = { kvs: copyKvs(session.kvs), stateRoot: preRoot, headHash: preHash };
+    }
     session.state = state;
     session.kvs = kvs;
     session.stateRoot = root;
