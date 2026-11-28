@@ -18,7 +18,7 @@ export const VALIDATORS_PER_CORE = VALIDATOR_COUNT / CORES_COUNT; // 1023 / 341 
 export const VOTE_COUNT = (2/3 * VALIDATOR_COUNT) + 1; 
 export const CONTEST_DURATION = 10; // Y
 export const VALIDATOR_SUPERMAJORITY = 5; // ceiling(2/3 * 6) + 1
-export const TOTAL_GAS_FOR_ALL_ACCUMULATION = 3500000000n; //GT = 3, 500, 000, 000: The total gas allocated across for all Accumulation. Should be no smaller than GA ⋅ C + ∑g∈V(χg )(g).
+export const TOTAL_GAS_FOR_ALL_ACCUMULATION = 20000000n; //GT for tiny chain (full: 3, 500, 000, 000): The total gas allocated across for all Accumulation. Should be no smaller than GA ⋅ C + ∑g∈V(χg )(g).
 export const TOTAL_GAS_FOR_WORK_PACKAGE_REFINE_LOGIC = 5000000000n // GR = 5, 000, 000, 000: The gas allocated to invoke a work-package’s Refine logic.
 export const TOTAL_GAS_FOR_WORK_PACKAGE_IS_AUTHORIZED_LOGIC = 50000000n  // GI = 50, 000, 000: The gas allocated to invoke a work-package’s Is-Authorized logic. 
 export const MAX_EXTRINSICS_IN_WORK_PACKAGE = 128 // T = 128: The maximum number of extrinsics in a work-package.
