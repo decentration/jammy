@@ -36,6 +36,9 @@ export function checkAccess(
   isWrite: boolean
 ): number | undefined {
 
+  // An empty range N_{a...+0} is a subset of any set, so it is always accessible.
+  if (len === 0) return undefined;
+
   // GP 4.26-4.27: Vµ and V∗µ only hold indices below 2^32, so a range reaching past the
   // top of the address space is never wholly accessible (it does not wrap to address 0).
   if (len > 0 && addr + len > 2 ** 32) {

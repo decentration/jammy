@@ -61,6 +61,7 @@ function inBand(base: number | undefined, size: number, addr: number, len: numbe
 function readBytesImpl(s: InterpreterState, addr: number, len: number, allowLowMem: boolean) {
   const DBG = process.env.JAM_DEBUG_MEM === "1" || process.env.JAM_DEBUG_STEP === "1";
   if (DBG) console.log("[readBytes] addr:", addr.toString(16), "len:", len);
+  if (len === 0) return { bytes: new Uint8Array(0), state: s };
   // A.7/A.42: addresses 0..ZZ-1 are the PVM init guard zone — NOT mapped into the data
   // address space (RO data starts at ZZ). A guest VM *load* from here must FAULT (the
   // fuzzy-service LowMemCheck asserts exactly this). Only host-call reads that fetch bytes
