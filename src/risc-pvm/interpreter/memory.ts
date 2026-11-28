@@ -36,6 +36,16 @@ export function checkAccess(
   isWrite: boolean
 ): number | undefined {
 
+  // GP 4.26-4.27: Vµ and V∗µ only hold indices below 2^32, so a range reaching past the
+  // top of the address space is never wholly accessible (it does not wrap to address 0).
+  if (len > 0 && addr + len > 2 ** 32) {
+    for (let p = Math.floor(addr / PAGE_SIZE); p < 2 ** 32 / PAGE_SIZE; p++) {
+      const meta = pageTable[p];
+      if (!meta?.read || (isWrite && !meta.write)) return p;
+    }
+    return Math.max(Math.floor(addr / PAGE_SIZE), 2 ** 32 / PAGE_SIZE);
+  }
+
   // Normalize to uint32
   addr = addr >>> 0;
   len = len >>> 0;
