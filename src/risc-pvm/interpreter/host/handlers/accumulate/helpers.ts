@@ -13,6 +13,26 @@ export function getMergedXs(env: HostEnvInterface): ServiceAccount | undefined {
   return staged ?? env.getService(xsId);
 }
 
+// GP 9.8: a_i and a_o are functions of the live storage a_s, so writes earlier in
+// this invocation must be visible to later ΩW/ΩI. The account header holds the
+// pre-invocation values; the running change is tracked on the env by ΩW.
+export function noteStorageChange(env: HostEnvInterface, items: bigint, octets: bigint): void {
+  const d = ((env as any)._storageFootprint ??= { items: 0n, octets: 0n });
+  d.items += items;
+  d.octets += octets;
+}
+
+export function withLiveFootprint(env: HostEnvInterface, id: ServiceId, acct: ServiceAccount): ServiceAccount {
+  const d = (env as any)._storageFootprint as { items: bigint; octets: bigint } | undefined;
+  if (!d || id !== env.acc?.allocator?.env?.currentServiceId) return acct;
+  return {
+    ...acct,
+    storageItems: Number(BigInt(acct.storageItems ?? 0) + d.items),
+    storedOctets: (acct.storedOctets ?? 0n) + d.octets,
+    threshold: undefined,
+  } as ServiceAccount;
+}
+
 // return only the staged view for a given id (non-xs) in Accumulate.
 // No fallback to committed state. 
 export function getStagedOnly(env: HostEnvInterface, id: ServiceId): ServiceAccount | undefined {

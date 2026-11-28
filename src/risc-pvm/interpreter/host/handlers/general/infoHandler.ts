@@ -4,7 +4,7 @@ import { ExitReasonType } from "../../../types";
 import { NONE } from "../../consts";
 import { encodeInfoHelper } from "../../helpers";
 import { HostCallHandler, ServiceAccount } from "../../types";
-import { getMergedXs, getStagedOnly } from "../accumulate/helpers";
+import { getMergedXs, getStagedOnly, withLiveFootprint } from "../accumulate/helpers";
 
 export const infoHandler: HostCallHandler = (s, _id, env) => {
   const rawId = BigInt.asUintN(64, s.registers[7]);
@@ -26,6 +26,7 @@ export const infoHandler: HostCallHandler = (s, _id, env) => {
     acct = undefined;
   } else if (targetId !== undefined) {
     acct = getStagedOnly(env, targetId);
+    if (acct) acct = withLiveFootprint(env, targetId, acct);
   }
 
   if (!acct) {

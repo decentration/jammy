@@ -5,7 +5,7 @@ import { computeThresholdAfterWrite, finish, computeThresholdBalance } from "../
 import { HostCallHandler, ServiceAccount } from "../../types";
 import { IO_BASE, checkAccess } from "../../../memory";
 import { coerceU64 } from "../../../../../codecs";
-import { getMergedXs } from "../accumulate/helpers";
+import { getMergedXs, noteStorageChange, withLiveFootprint } from "../accumulate/helpers";
 
 
 // ΩW – selector 4
@@ -41,6 +41,7 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
   // Delete case (vLen = 0) - no threshold check needed (reduces footprint)
   if (vLen === 0) {
     env.deleteStorage?.(keyBytes);
+    if (prev) noteStorageChange(env, -1n, -(34n + BigInt(kLen) + BigInt(prev.length)));
     return finish(s1, prevLen);
   }
 
@@ -55,7 +56,8 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
 
   // Compute the threshold balance that would result from this write
   // and verify the account balance can cover it
-  const xs = getMergedXs(env);
+  const merged = getMergedXs(env);
+  const xs = merged && withLiveFootprint(env, xsId, merged);
   if (xs) {
     const newThreshold = computeThresholdAfterWrite(xs, keyHex, prev, r.bytes);
 
@@ -74,5 +76,8 @@ export const writeHandler: HostCallHandler = (s, _id, env) => {
   }
 
   env.putStorage?.(keyBytes, r.bytes);
+  // GP 9.8: |a_s| and a_o follow the write (34 + |k| + |v| per item).
+  if (prev) noteStorageChange(env, 0n, BigInt(vLen) - BigInt(prev.length));
+  else noteStorageChange(env, 1n, 34n + BigInt(kLen) + BigInt(vLen));
   return finish(r.state, prevLen);
 };
