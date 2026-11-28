@@ -37,6 +37,23 @@ const makeBlob = (code: Uint8Array, bitmask: Uint8Array) => {
 
 const bitmask = Uint8Array.of(0b0100_0001, 0b0001_0000, 0b0001_0100);   // opcodes at 0, 6, 12, 18, 20
 
+// Same program plus r11 <- idx (selector 15 index φ11)
+function makeCodeIdx(sel: number, idx: number, dest = HEAP_START, len = 0xFFFF): Uint8Array {
+  return Uint8Array.of(
+    Opcodes.load_imm, 7,
+    dest & 0xFF,
+    (dest >> 8) & 0xFF,
+    (dest >> 16) & 0xFF,
+    (dest >> 24) & 0xFF,
+    Opcodes.load_imm, 9, len & 0xFF, (len >> 8) & 0xFF, 0, 0,
+    Opcodes.load_imm, 10, sel, 0, 0, 0,
+    Opcodes.load_imm, 11, idx, 0, 0, 0,
+    Opcodes.ecalli, 1,
+    Opcodes.trap
+  );
+}
+const bitmaskIdx = Uint8Array.of(0b0100_0001, 0b0001_0000, 0b0000_0100, 0b0000_0101); // opcodes at 0, 6, 12, 18, 24, 26
+
 describe("ΩY fetch handler", () => {
 
   it("selector 0 (config): writes config vector & sets r7=bytesWritten and r8=vLength", () => {
@@ -142,6 +159,35 @@ describe("ΩY fetch handler", () => {
     // Note: Writing to address 0 overwrites the code, so the retry may execute
     // different instructions. Just verify the VM terminates without crashing.
     expect(st.exit?.type).toBeDefined();
+  });
+
+  // GP B.5 ΩY in accumulate: 14 -> E(↕i), 15 -> E(i[φ11]) if φ11 < |i|, else NONE
+  const IN0 = Uint8Array.of(0, 1, 2, 3);
+  const IN1 = Uint8Array.of(1, 9, 8, 7, 6, 5);
+  const SEQ = Uint8Array.of(2, ...IN0, ...IN1);
+  const accEnv = () => makeHostEnv({ hostMode: "accumulate", vectors: { authoriserTrace: SEQ }, inputsList: [IN0, IN1] });
+
+  it("accumulate selector 14: returns the whole input sequence E(↕i)", () => {
+    const blob = makeBlob(makeCode(FetchSel.AuthTraceSer), bitmask);
+    const st = runBlob(blob, GAS, { env: accEnv(), heapPointer: HEAP_START + 0x10000, strictVm: false });
+
+    expect(st.registers[7]).toBe(BigInt(SEQ.length));
+    expect(st.memory.slice(HEAP_START, HEAP_START + SEQ.length)).toEqual(SEQ);
+  });
+
+  it("accumulate selector 15: returns the single input E(i[φ11])", () => {
+    const blob = makeBlob(makeCodeIdx(FetchSel.AuthTraceElem, 1), bitmaskIdx);
+    const st = runBlob(blob, GAS, { env: accEnv(), heapPointer: HEAP_START + 0x10000, strictVm: false });
+
+    expect(st.registers[7]).toBe(BigInt(IN1.length));
+    expect(st.memory.slice(HEAP_START, HEAP_START + IN1.length)).toEqual(IN1);
+  });
+
+  it("accumulate selector 15: φ11 >= |i| -> r7=NONE without touching an unmapped destination", () => {
+    const blob = makeBlob(makeCodeIdx(FetchSel.AuthTraceElem, 2, 0x237014f9, 123), bitmaskIdx);
+    const st = runBlob(blob, GAS, { env: accEnv(), heapPointer: HEAP_START + 0x10000, strictVm: false });
+
+    expect(st.registers[7]).toBe(NONE);
   });
 
 });

@@ -193,19 +193,35 @@ export function encodeInputSequence(items: InputI[]): Uint8Array {
  * This is the main entry point for accumulation
  */
 export function buildAccumulateInputSequence(
-    workItems: Array<{
-        packageHash: Uint8Array;
-        exportsRoot: Uint8Array;
-        authorizerHash: Uint8Array;
-        payloadHash: Uint8Array;
-        gas: bigint;
-        result?: Uint8Array;
-        resultErr?: number;   // C.34 code (1..6) when the work result is an error
-        authorizerTrace?: Uint8Array;
-        refineLoad?: any;
-    }>,
+    workItems: AccumulateWorkItem[],
     transfers: TransferX[] = []
 ): Uint8Array {
+    return encodeInputSequence(accumulateInputs(workItems, transfers));
+}
+
+/**
+ * Encoded inputs E(i[k]) for FETCH selector 15
+ */
+export function buildAccumulateInputItems(
+    workItems: AccumulateWorkItem[],
+    transfers: TransferX[] = []
+): Uint8Array[] {
+    return accumulateInputs(workItems, transfers).map(encodeInputItem);
+}
+
+type AccumulateWorkItem = {
+    packageHash: Uint8Array;
+    exportsRoot: Uint8Array;
+    authorizerHash: Uint8Array;
+    payloadHash: Uint8Array;
+    gas: bigint;
+    result?: Uint8Array;
+    resultErr?: number;   // C.34 code (1..6) when the work result is an error
+    authorizerTrace?: Uint8Array;
+    refineLoad?: any;
+};
+
+function accumulateInputs(workItems: AccumulateWorkItem[], transfers: TransferX[]): InputI[] {
     const items: InputI[] = [];
 
     // Add transfers first (i^T)
@@ -231,5 +247,5 @@ export function buildAccumulateInputSequence(
         });
     }
 
-    return encodeInputSequence(items);
+    return items;
 }

@@ -12,7 +12,7 @@ import { runServicePvm } from "./helpers/runServicePvm";
 import { computeThresholdBalance } from "./helpers";
 import { rawLookupDeleted, rawLookupStatus } from "./helpers/rawLookupStatus";
 import { encodeProtocolInt } from "../../codecs/IntegerCodec";
-import { buildAccumulateInputSequence } from "../../codecs/InputSequenceCodec";
+import { buildAccumulateInputItems, buildAccumulateInputSequence } from "../../codecs/InputSequenceCodec";
 import { ENTRY_ACCUMULATE, ENTRY_ON_TRANSFER } from "../../risc-pvm/interpreter/initializer/initRegisters";
 import { hash } from '../../utils/crypto';
 import { makeStateKey } from '../../state/serialization/key';
@@ -227,16 +227,14 @@ export async function accumulateSingleService(
     g: t.gasLimit,
   }));
 
-  // Build the conformant input sequence for FETCH selector 14
-  let inputSequence: Uint8Array | undefined;
-  if (workItemsForCodec.length > 0 || transferX.length > 0) {
-    inputSequence = buildAccumulateInputSequence(workItemsForCodec, transferX);
-
-    if (process.env.JAM_DEBUG_ACC === '1' && inputSequence) {
-      console.log(`[acc:inputSeq] Built input sequence: ${inputSequence.length} bytes for ${serviceItems.length} items`);
-      console.log(`[acc:inputSeq] First 20 bytes: [${Array.from(inputSequence.subarray(0, 20)).map((b: number) => '0x' + b.toString(16).padStart(2, '0')).join(', ')}]`);
-      console.log(`[acc:inputSeq] Last 30 bytes: [${Array.from(inputSequence.subarray(-30)).map((b: number) => '0x' + b.toString(16).padStart(2, '0')).join(', ')}]`);
-    }
+  // Build the conformant input sequence for FETCH selectors 14/15. In accumulate i is
+  // always a sequence (GP B.5 ΩY), so an empty i still fetches E(↕[]).
+  const inputItems = buildAccumulateInputItems(workItemsForCodec, transferX);
+  const inputSequence: Uint8Array = buildAccumulateInputSequence(workItemsForCodec, transferX);
+  if (process.env.JAM_DEBUG_ACC === '1') {
+    console.log(`[acc:inputSeq] Built input sequence: ${inputSequence.length} bytes for ${serviceItems.length} items`);
+    console.log(`[acc:inputSeq] First 20 bytes: [${Array.from(inputSequence.subarray(0, 20)).map((b: number) => '0x' + b.toString(16).padStart(2, '0')).join(', ')}]`);
+    console.log(`[acc:inputSeq] Last 30 bytes: [${Array.from(inputSequence.subarray(-30)).map((b: number) => '0x' + b.toString(16).padStart(2, '0')).join(', ')}]`);
   }
 
   // Build the service accounts lookup map from state so host calls like info/query
@@ -340,10 +338,11 @@ export async function accumulateSingleService(
       paramBlob: argsEncoded,
       workItems: workItemsEncoded,
       ...(entropy && entropy.length === 32 && { entropy }),
-      ...(inputSequence && { authoriserTrace: inputSequence }),
+      authoriserTrace: inputSequence,
       ...(transfersSer && { transfers: transfersSer }),
     },
     transfersList: transfersListEnc,
+    inputsList: inputItems,
     workItemsList, // Pass structured work items for indexed access
     initAcc: {
       allocator: {

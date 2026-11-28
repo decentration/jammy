@@ -66,6 +66,8 @@ export interface HostEnvInterface {
   // Deferred transfers for on_transfer indexed fetch (B.5 selectors 16/17).
   // Each entry is the 140-byte transfer operand: sender(4) ⌢ amount(8) ⌢ memo(128).
   transfersList?: Uint8Array[];
+  // Accumulate inputs E(i[k]) for fetch selector 15 (GP B.5 ΩY).
+  inputsList?: Uint8Array[];
 
   // Host call counting for gas overhead (g=10 per call, B.5)
   hostCallCount?: number;
@@ -97,6 +99,8 @@ export interface HostEnvOptions {
   currentWorkItemIndex?: number;
   // Deferred transfers for on_transfer indexed fetch (B.5 selectors 16/17)
   transfersList?: Uint8Array[];
+  // Accumulate inputs E(i[k]) for fetch selector 15
+  inputsList?: Uint8Array[];
 }
 
 export function makeHostEnv(opts: HostEnvOptions = {}): HostEnvInterface {
@@ -328,6 +332,7 @@ export function makeHostEnv(opts: HostEnvOptions = {}): HostEnvInterface {
     currentWorkItemIndex: opts.currentWorkItemIndex,
     // Indexed transfers for on_transfer fetch selectors 16/17
     transfersList: opts.transfersList,
+    inputsList: opts.inputsList,
 
     // Host call counting for gas overhead (g=10 per call, B.5)
     hostCallCount: 0,

@@ -13,7 +13,7 @@ export type FetchVector =
   | "imports" // i - array of blobs for imports
   | "programBlob" // p - the whole work-package blob
   | "workItems" // x - list of work item records
-  | "authoriserTrace" // o - validator authorisation trace
+  | "authoriserTrace" // E(↕i) - accumulate inputs (selector 14)
   | "transfers" // t - deferred transfers (on_transfer / Ψ_T)
 
 export enum FetchSel {
@@ -32,8 +32,8 @@ export enum FetchSel {
   ProgWordLen = 12, // S(pw[w11])
   ProgWordField = 13, // pw[w11]y
 
-  AuthTraceSer = 14, // E(<pointer to>o)
-  AuthTraceElem = 15, // E(o[w11])
+  AuthTraceSer = 14, // E(↕i) — accumulate inputs
+  AuthTraceElem = 15, // E(i[w11])
   TransfersSer = 16,   // E(<pointer to>t) — on_transfer: full deferred-transfer list
   TransfersElem = 17,  // E(t[w11]) — on_transfer: one transfer by index
 }
@@ -58,7 +58,7 @@ export const fetchVecSelectorMap: Record<number, FetchVector | undefined> = {
   [FetchSel.ProgWordField]: "paramBlob",
 
   [FetchSel.AuthTraceSer]: "authoriserTrace",
-  [FetchSel.AuthTraceElem]: "authoriserTrace",
+  // AuthTraceElem (15) is handled with indexed access in the fetch handler.
 
   [FetchSel.TransfersSer]: "transfers",
   // TransfersElem (17) is handled with indexed access in the fetch handler, like WorkItemsElem.

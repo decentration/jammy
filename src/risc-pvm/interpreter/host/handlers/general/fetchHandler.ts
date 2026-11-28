@@ -113,6 +113,17 @@ export const fetchHandler: HostCallHandler = (s, _id, env) => {
     return finishFetchLike(s, r, dest, offsetVector, lenReq, v, `WorkItemsList[${currentIdx}][${idx1}]`);
   }
 
+  // GP ΩY selector 15: E(i[φ11]) if φ11 < |i|, else ∅.
+  if (sel === FetchSel.AuthTraceElem) {
+    const idx = s.registers[11];
+    const inputs = env.inputsList;
+    if (!inputs || idx >= BigInt(inputs.length)) {
+      r[7] = NONE;
+      return { state: { ...s, registers: r }, ok: true };
+    }
+    return finishFetchLike(s, r, dest, offsetVector, lenReq, inputs[Number(idx)], `AuthTraceElem[${idx}]`);
+  }
+
   // B.5 Selector 17: TransfersElem — one deferred transfer by index (t[w11]).
   if (sel === FetchSel.TransfersElem) {
     const idx = Number(s.registers[11]);
