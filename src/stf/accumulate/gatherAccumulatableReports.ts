@@ -15,7 +15,7 @@ export function gatherAccumulatableReports(
 
     const readyQueue = state.ready_queue;
     let nowAccumulateItems:  ReadyRecord[] = []; // R∗ = R! ⌢ Q(q)
-    let readyQueueItems: ReadyRecord[] = []; // posterior ω (still-waiting)
+    let readyQueueItems: ReadyRecord[] = []; // RQ, the new entries of ω′_m (12.34)
 
     const decided = new Set<ReadyRecord>();
 
@@ -30,6 +30,7 @@ export function gatherAccumulatableReports(
     const queue: ReadyRecord[] = [];
     // ω (existing pending queue) comes first within q
     for (const sub of state.ready_queue) queue.push(...sub);
+    const omegaLength = queue.length;
     // partition new reports R into R! / RQ
     for (const rep of inputReports) {
         const prereqDeps = rep.context.prerequisites ?? [];
@@ -70,21 +71,12 @@ export function gatherAccumulatableReports(
         }
       }
     }
-    const allQueueItems = queue; // remaining undecided = still-waiting (posterior ω)
-
-    // after no more items can be satisfied, everything not in "decided" is still waiting.
-    // GP 12.7-12.12: a waiting report's dependency set must have ALREADY-satisfied deps removed
-    // (those in the accumulated history ξ or accumulated this round) — only deps on still-pending
-    // packages remain. Keeping satisfied deps leaves stale 32-byte hashes in the posterior ϑ.
-    const satisfiedNow = new Set(nowAccumulateItems.map(wr => toHex(wr.report.package_spec.hash)));
-    for (const item of allQueueItems) {
-      if (!decided.has(item)) {
-        const filteredDeps = (item.dependencies ?? []).filter(dep => {
-          const depStr = toHex(dep as Uint8Array);
-          return !accumulatedHashSet.has(depStr) && !satisfiedNow.has(depStr);
-        });
-        readyQueueItems.push({ ...item, dependencies: filteredDeps });
-      }
+    // GP 12.5/12.34: ϑ′_m = E(RQ, ξ′_{E−1}) with RQ = E(D(r), ξ). Every new queued report goes
+    // to ϑ′_m, released into R∗ or not; the caller drops the ones accumulated this block and
+    // their dependencies (ξ′_{E−1}) once the rounds are done.
+    for (const item of queue.slice(omegaLength)) {
+      const filteredDeps = (item.dependencies ?? []).filter(dep => !accumulatedHashSet.has(toHex(dep as Uint8Array)));
+      readyQueueItems.push({ ...item, dependencies: filteredDeps });
     }
   
     const readableObject = { 

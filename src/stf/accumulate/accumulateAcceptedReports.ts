@@ -23,6 +23,7 @@ export async function accumulateAcceptedReports(
   blockGasLimit: Gas,
   slot: number,
   entropy?: Uint8Array,
+  transfers: any[] = [],           // deferred transfers delivered this round (GP 12.18)
 ): Promise<{
   updatedPostState: AccumulateState;
   accumulatedOutputs: AccumulateEphemeral[];
@@ -74,8 +75,22 @@ export async function accumulateAcceptedReports(
     done.push(repHash);
   }
 
-  // 2) Invoke ∆1 (single-service accumulation) once per service (12.24)
-  for (const [serviceId, agg] of serviceAggregates.entries()) {
+  // GP 12.19: s also holds every transfer destination; ∆1 gets i^T = [t | t_d = s]
+  const transfersByDest = new Map<number, any[]>();
+  for (const t of transfers) {
+    if (!transfersByDest.has(t.dest)) transfersByDest.set(t.dest, []);
+    transfersByDest.get(t.dest)!.push(t);
+  }
+  for (const dest of transfersByDest.keys()) {
+    if (!serviceAggregates.has(dest)) serviceAggregates.set(dest, { items: [], reportContexts: [], reportHashes: [] });
+  }
+
+  // 2) Invoke ∆1 (single-service accumulation) once per service (12.24), iterating the set s
+  // in ascending service id (GP 3.7.1), so t′ = [∆(s)_t | s ← s] is in sender-id order (12.19)
+  const serviceIds = [...serviceAggregates.keys()].sort((a, b) => a - b);
+  for (const serviceId of serviceIds) {
+    const agg = serviceAggregates.get(serviceId)!;
+    const xfers = transfersByDest.get(serviceId);
     const ep = await accumulateSingleService(
       state,
       slot,
@@ -84,8 +99,11 @@ export async function accumulateAcceptedReports(
       blockGasLimit,
       agg.reportContexts,    // Per-item report contexts (aligned with items)
       entropy,               // 32-byte entropy for FETCH sel=1
+      xfers ? { transfers: xfers } : undefined,
     );
 
+    // no code and no items: u = 0 and N = 0, so not in S (GP 12.29); the credit is kept
+    if ((ep as any).codeUnavailable && agg.items.length === 0) continue;
     outputs.push(ep);
     totalActualGasUsed += (ep.actualGasUsed ?? 0n);
   }

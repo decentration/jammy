@@ -138,7 +138,8 @@ export async function accumulateSingleService(
 
   // Encode args first so we can provide them via both args zone AND paramBlob vector.
   // For on-transfer, the count is the number of transfers, not work items.
-  const argsEncoded = encodeServiceAccumulateArgs(slot, serviceId, isOnTransfer ? xferList : serviceItems);
+  // GP B.9: the argument is E(τ, s, |i|) with i = i^T ⌢ i^U
+  const argsEncoded = encodeServiceAccumulateArgs(slot, serviceId, [...xferList, ...serviceItems]);
 
   // Encode work items vector for fetch selectors 5/6
   const workItemsEncoded = encodeWorkItemsVector(serviceItems);
@@ -482,7 +483,8 @@ export async function accumulateSingleService(
     .reduce((sum: bigint, e: any) => sum + (coerceU64(e.gas) ?? 0n), 0n);
   const advertised = isOnTransfer
     ? (opts?.gas ?? xferList.reduce((sum, t) => sum + (t.gasLimit ?? 0n), 0n))
-    : alwaysAccGas + serviceItems.reduce((sum: bigint, it: any) => sum + (coerceU64(it.accumulate_gas) ?? 0n), 0n);
+    : alwaysAccGas + serviceItems.reduce((sum: bigint, it: any) => sum + (coerceU64(it.accumulate_gas) ?? 0n), 0n)
+      + xferList.reduce((sum, t) => sum + (t.gasLimit ?? 0n), 0n);
 
   if (process.env.JAM_DEBUG_ACC === "1") {
     console.log(`[acc:gas-budget] svc=${serviceId} advertised=${advertised} items=${serviceItems.length} blockGas=${blockGasLimit}`);
@@ -506,8 +508,8 @@ export async function accumulateSingleService(
     };
   }
 
-  // Paid gas, capped by block limit
-  const gasForVm = advertised < blockGasLimit ? advertised : blockGasLimit;
+  // GP 12.24: g = U(f_s, 0) + Σt_g + Σd_g; the round budget only bounds the report prefix (12.18)
+  const gasForVm = advertised;
 
   // 3 prepare args (already encoded as argsEncoded above)
   const args = argsEncoded;

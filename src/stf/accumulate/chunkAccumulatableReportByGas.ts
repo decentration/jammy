@@ -22,7 +22,8 @@ export function chunkAccumulatableReportsByGas(
         (sum, r) => sum + (coerceU64(r.accumulate_gas) ?? 0n), 0n
       );
   
-      if (usedGas + totalAccGas <= blockGasLimit) {
+      // GP 12.18: i is the longest PREFIX within g; nothing after the first misfit is taken
+      if (leftoverReports.length === 0 && usedGas + totalAccGas <= blockGasLimit) {
         acceptedReports.push(record);
         usedGas += totalAccGas;
       } else {

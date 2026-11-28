@@ -62,6 +62,9 @@ export async function applyAccumulateStf(
   // 4) calculate block gas-limit (12.20)
   let blockGasLimit: Gas = computeBlockGasLimit(postState);
 
+  // updated slot: per-round preimage integration records τ′ (GP 12.21)
+  postState.slot = slot;
+
   const accumulatedHashes = new Set<string>();
   const nowAccumulatable: ReadyRecord[] = accumulatableReports;
   const possiblyAccumulatable: ReadyRecord[] = [];
@@ -75,8 +78,10 @@ export async function applyAccumulateStf(
 
   const processed: ReadyRecord[] = [];
 
-  // 5) loop over the accumulatable reports
-  while (accumulatable.length) {
+  // 5) ∆+ rounds (GP 12.18): each round takes the gas-bounded prefix of the remaining R∗
+  // together with the deferred transfers emitted by the previous round
+  let pendingTransfers: any[] = [];
+  while (accumulatable.length || pendingTransfers.length) {
 
     // 5a)  pick a gas-bounded prefix (12.16)
     const { acceptedReports, leftoverReports } = chunkAccumulatableReportsByGas(accumulatable, blockGasLimit);
@@ -88,8 +93,12 @@ export async function applyAccumulateStf(
         "blockGas:", String(blockGasLimit));
     }
 
-    // nothing fits => break
-    if (acceptedReports.length === 0) break;
+    // n = |t| + i = 0 => done (GP 12.18)
+    if (acceptedReports.length === 0 && pendingTransfers.length === 0) break;
+
+    // Credit every recipient of this round's transfers before any invocation (GP B.9 ΨA)
+    const roundTransfers = pendingTransfers;
+    if (roundTransfers.length) applyDeferredTransfers(postState, [{ newTransfers: roundTransfers }]);
 
 
 
@@ -100,7 +109,8 @@ export async function applyAccumulateStf(
       acceptedReports,
       blockGasLimit,
       slot,
-      postState.entropy
+      postState.entropy,
+      roundTransfers,
     );
 
     // Per-service stats from actual gas
@@ -136,6 +146,11 @@ export async function applyAccumulateStf(
 
     allOutputs.push(...batchResults);
 
+    // GP 12.18/12.19: each round's posterior e* is the next round's input, so a service
+    // accumulated again in a later round sees this round's changes.
+    applyIntermediateChanges(postState, batchResults, slot);
+    integratePreimages(postState, batchResults);
+
     // const g = (x: any) => (x !== undefined && x !== null) ? (coerceU64(x) ?? 0n) : 0n;
 
     // for (const rec of processed) {
@@ -158,10 +173,11 @@ export async function applyAccumulateStf(
     // }
 
 
-    // 5c) gas bookkeeping: reduce the gas limit by the sum of all gas used in the accepted reports
-    blockGasLimit = blockGasLimit - totalActualGasUsed;
-    // 5c.2) check if we are out of gas
-    if (blockGasLimit <= 0n) break;
+    // 5c) gas bookkeeping: next round gets g* − Σu with g* = g + Σ t_g (GP 12.18)
+    blockGasLimit = blockGasLimit + roundTransfers.reduce((sum: bigint, t: any) => sum + (t.gasLimit ?? 0n), 0n)
+      - totalActualGasUsed;
+    // transfers emitted this round are inputs of the next round
+    pendingTransfers = batchResults.flatMap(ep => ((ep as any).newTransfers ?? []));
 
     // 5d) remove the hashes from the ready queue
     // and remove deps now satisfied
@@ -184,87 +200,18 @@ export async function applyAccumulateStf(
     // and remove any dependencies that are now satisfied
     postState.ready_queue = postState.ready_queue.map(b => editQueue(b, accumulatedHashes));
 
-    // 5e) put leftover part of this batch back to its bucket
-    if (leftoverReports.length) {
-      const bucket = slot % EPOCH_LENGTH;
-      postState.ready_queue[bucket].push(...leftoverReports);
-    }
-
-    // 5f) find the next wave of now unblocked reports (12.8)
-    accumulatable = postState.ready_queue.flatMap(
-      b => b.filter(r => r.dependencies.length === 0)
-    );
+    // 5e) GP 12.18: the next round takes the remaining suffix r_i... of R∗ (already
+    // dependency-ordered by Q); what is never accumulated stays in ϑ′ only via E(RQ, ξ′_{E−1})
+    // in ϑ′_m and E(ϑ_{m−i}, ξ′_{E−1}) in the surviving older buckets (12.34)
+    accumulatable = leftoverReports;
   }
 
-  // updated slot
-  postState.slot = slot;
-
-
-  // 6) apply intermediate changes
-  applyIntermediateChanges(postState, allOutputs, slot);
-  // GP 12.19: d′ = I((d ∪ n) ∖ m, ⋃∆(s)_p) closes each round, before the next round runs
-  integratePreimages(postState, allOutputs);
-
-  // 6a) Deferred-transfer delivery ROUNDS (Ψ_T, GP 12.18/12.26-12.30 + B.4):
-  //  - recipients are CREDITED before their invocation (GP B.4: the invocation runs against
-  //    a balance that already includes Σ received; a code-less recipient keeps the credit);
-  //  - transfers emitted DURING an on_transfer round feed a FURTHER round (GP 12.18's ∆+
-  //    recursion continues while transfers remain — multi-hop A→B→C must run C).
-  // on_transfer (Ψ_T) reuses the service's accumulate entry; the service distinguishes the
-  // two by the input (work items vs transfers fetched via FETCH selectors 16/17).
-  const onTransferOutputs: AccumulateEphemeral[] = [];
-  let pendingTransfers: any[] = allOutputs.flatMap(ep => ((ep as any).newTransfers ?? []));
-  let transferRound = 0;
-  while (pendingTransfers.length > 0 && transferRound < 32) {
-    transferRound++;
-    const transfersByDest = new Map<number, any[]>();
-    for (const t of pendingTransfers) {
-      if (!transfersByDest.has(t.dest)) transfersByDest.set(t.dest, []);
-      transfersByDest.get(t.dest)!.push(t);
-    }
-    // Credit every recipient of this round BEFORE any Ψ_T invocation (GP B.4).
-    applyDeferredTransfers(postState, [{ newTransfers: pendingTransfers }]);
-    pendingTransfers = [];
-    const roundOutputs: AccumulateEphemeral[] = [];
-    const onTransferGas = new Map<number, bigint>();
-    for (const [destId, xfers] of transfersByDest.entries()) {
-      const dest = postState.accounts.find(a => a.id === destId);
-      if (!dest) continue;
-      try {
-        const ep = await accumulateSingleService(
-          postState, slot, destId, [], blockGasLimit, undefined, postState.entropy,
-          { transfers: xfers },
-        );
-        if ((ep as any).codeUnavailable) continue; // no code → no on_transfer (credit kept)
-        roundOutputs.push(ep);
-        onTransferGas.set(destId, ep.actualGasUsed ?? 0n);
-        if (DEBUG_ACC) console.log(`[onTransfer] round=${transferRound} svc=${destId} transfers=${xfers.length} gasUsed=${ep.actualGasUsed} writes=${ep.storageWrites?.length ?? 0}`);
-      } catch (e: any) {
-        if (DEBUG_ACC) console.log(`[onTransfer] round=${transferRound} svc=${destId} failed: ${e?.message ?? e}`);
-      }
-    }
-    if (roundOutputs.length > 0) {
-      applyIntermediateChanges(postState, roundOutputs, slot);
-      integratePreimages(postState, roundOutputs);
-      // Fold on-transfer gas into the per-service tally (added to accumulate_gas_used).
-      for (const [sid, g] of onTransferGas.entries()) {
-        const cur = perService.get(sid) ?? { count: 0, gas: 0n };
-        cur.gas += g;
-        perService.set(sid, cur);
-      }
-      onTransferOutputs.push(...roundOutputs);
-      // Transfers created during THIS round deliver in the next round.
-      pendingTransfers = roundOutputs.flatMap(ep => ((ep as any).newTransfers ?? []));
-    }
-  }
-  if (transferRound >= 32 && pendingTransfers.length > 0 && DEBUG_ACC) {
-    console.log(`[onTransfer] WARNING: round cap hit with ${pendingTransfers.length} undelivered transfers`);
-  }
+  // 6) intermediate changes and transfer deliveries are applied per round above (GP 12.19)
 
 
   // All ∆1 invocations — the work rounds AND the Ψ_T transfer rounds — contribute their
   // staged privilege/preimage results equally (GP 12.18: every round is a full ∆1).
-  const allInvocations = [...allOutputs, ...onTransferOutputs];
+  const allInvocations = allOutputs;
   // Round-initial χ snapshot: GP 12.19's R-function gates each privilege field on the
   // ROUND-INITIAL owner (v′ = R(v, …) with v = pre-bless χV), so the gates below must not
   // observe this block's own bless application.
@@ -406,7 +353,7 @@ export async function applyAccumulateStf(
   // invocation (deduping only exact (s,h) duplicates), not a per-service latest-wins value.
   const yieldedPairs: [number, Uint8Array][] = [];
   const seenPairs = new Set<string>();
-  for (const ep of [...allOutputs, ...onTransferOutputs]) {
+  for (const ep of allOutputs) {
     if (ep.accumulationOutput && ep.accumulationOutput.length === 32) {
       const pairKey = `${ep.serviceId}:${toHex(ep.accumulationOutput)}`;
       if (!seenPairs.has(pairKey)) {
