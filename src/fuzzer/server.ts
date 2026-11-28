@@ -37,6 +37,9 @@ import { createMemTrieDB } from '../state/trie/mem_store';
 import { buildTrieRoot } from '../state/trie/builder';
 import { applyBlockStf } from '../stf/applyBlockStf';
 import { stateToBlockState, blockStateToState, blockToBlockInput } from './stateConvert';
+import { validateHeaderPrior, validateHeaderAuthor } from '../stf/validateHeader';
+import { HeaderCodec } from '../codecs/HeaderCodec';
+import { hash } from '../utils/crypto';
 
 // App identity
 const APP_NAME = 'jammy';
@@ -52,6 +55,8 @@ interface SessionState {
   kvs: [Uint8Array, Uint8Array][];
   // Last computed state root
   stateRoot: Uint8Array | null;
+  // Header hash of the current head, H(E(H))
+  headHash: Uint8Array | null;
 }
 
 /**
@@ -63,6 +68,7 @@ function handleConnection(socket: net.Socket): void {
     state: null,
     kvs: [],
     stateRoot: null,
+    headHash: null,
   };
 
   let buffer = new Uint8Array(0);
@@ -172,15 +178,23 @@ function handleInitialize(
 
   const { root } = computeMerkleRoot32(kvs32);
   session.stateRoot = root;
+  session.headHash = hash(HeaderCodec.enc(init.header));
 
   console.log(`[fuzzer] State root: ${toHex(root)}`);
   return encodeStateRoot(root);
 }
 
 async function handleImportBlock(session: SessionState, block: Block): Promise<Uint8Array> {
-  if (!session.state) {
+  if (!session.state || !session.stateRoot) {
     return encodeError('No state initialized');
   }
+
+  // An invalid block is rejected with an Error and the session state is left
+  // unchanged; it is only replaced once the whole import has succeeded.
+  const reject = (reason: string): Uint8Array => {
+    console.error(`[fuzzer] Block rejected: ${reason}`);
+    return encodeError(`Chain error: ${reason}`);
+  };
 
   try {
     console.log(`[fuzzer] ImportBlock: slot=${block.header.slot}`);
@@ -189,23 +203,39 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     const blockState = stateToBlockState(session.state);
     const blockInput = blockToBlockInput(block);
 
+    const priorInvalid = validateHeaderPrior(block, session.headHash, blockState.tau, session.stateRoot);
+    if (priorInvalid) return reject(priorInvalid);
+
     // Run all 9 STFs in GP order
     const result = await applyBlockStf(blockState, blockInput);
 
+    const authorInvalid = validateHeaderAuthor(block.header, result.postState);
+    if (authorInvalid) return reject(authorInvalid);
+
+    // An error from any sub-STF makes the block invalid
+    for (const [stf, out] of Object.entries(result.outputs)) {
+      if (out && typeof out === 'object' && 'err' in out) return reject(`${stf} error: ${String(out.err)}`);
+    }
+
     // Convert BlockState back to State
-    session.state = blockStateToState(result.postState, session.state);
+    const state = blockStateToState(result.postState, session.state);
 
     // Re-serialize state to KVs and compute new state root
-    session.kvs = serializeState(session.state);
+    const kvs = serializeState(state);
 
-    const kvs32: [Uint8Array, Uint8Array][] = session.kvs.map(([k, v]) => {
+    const kvs32: [Uint8Array, Uint8Array][] = kvs.map(([k, v]) => {
       const key32 = new Uint8Array(32);
       key32.set(k);
       return [key32, v] as [Uint8Array, Uint8Array];
     });
 
     const { root } = computeMerkleRoot32(kvs32);
+    const headHash = hash(HeaderCodec.enc(block.header));
+
+    session.state = state;
+    session.kvs = kvs;
     session.stateRoot = root;
+    session.headHash = headHash;
 
     console.log(`[fuzzer] Post-block state root: ${toHex(root)}`);
     return encodeStateRoot(root);
