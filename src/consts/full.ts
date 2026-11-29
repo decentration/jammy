@@ -12,7 +12,7 @@ export const TOTAL_ACCUMULATE_GAS = 10000000n; // GA : 11.30 => maximum total ac
 export const MAX_WORK_SIZE = 48 * 1024; // 11.8 => 48 KiB of output data
 export const TIMEOUT = 10;            // 11.31 => 10 slots
 export const ROTATION_PERIOD = 10
-export const LOOKUP_ANCHOR_MAX_AGE = 14000 // Production: L = 14, 400: The maximum age in timeslots of the lookup anchor.
+export const LOOKUP_ANCHOR_MAX_AGE = 14400 // GP I.4.4: L = 14,400, the maximum age in timeslots of the lookup anchor (11.34)
 export const PEAK_PREFIX = "peak"; // in later version this will be "peak".
 export const VALIDATORS_PER_CORE = 3;
 export const VOTE_COUNT = (2 / 3 * VALIDATOR_COUNT) + 1;
