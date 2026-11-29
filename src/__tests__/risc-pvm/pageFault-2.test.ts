@@ -144,4 +144,35 @@ describe("memory-protection tests", () => {
     expect(s.exit?.type ).toBe(ExitReasonType.Panic); // overflow branch
     expect(s.exit?.detail).toBe("heap overflow");
   });
+
+  // GP A.7-A.8, A.42: an inaccessible address faults; no page is mapped on demand
+  it("7. load just above the heap pointer faults", () => {
+    const code = Uint8Array.of(
+      Opcodes.load_imm, 0x01,           0x00,0x10,0x03,0x00,   // r1 = 0x31000
+      Opcodes.load_ind_u8, (1<<4)|0,    0x00,                  // load r0,[r1+0]
+      Opcodes.trap,
+    );
+    const bitmask = Uint8Array.of(0b01000001, 0b00000010);
+
+    const s = runBlob(blob(code, bitmask), 100n, { ...memOpts, heapPointer: 0x31000, strictVm: false });
+    expect(s.exit?.type  ).toBe(ExitReasonType.PageFault);
+    expect(s.exit?.detail).toBe(0x31);
+  });
+
+  // GP sbrk: N_{x...+φA} ⊆ V*_µ′, also above the 64 MiB flat-memory cap
+  it("8. sbrk above 64 MiB makes the new pages writable", () => {
+    const code = Uint8Array.of(
+      Opcodes.load_imm, 0x01,           0x00,0x20,0x00,0x00,   // r1 = 0x2000
+      Opcodes.sbrk, 0x10,                                      // r0 = sbrk(r1)
+      Opcodes.load_imm, 0x02,           0xAA,0x00,0x00,0x00,   // r2 = 0xAA
+      Opcodes.store_ind_u8, (0<<4)|2,   0x10,                  // store r2,[r0+0x10]
+      Opcodes.trap,
+    );
+    const bitmask = Uint8Array.of(0b0100_0001, 0b0100_0001, 0b0000_0010);
+
+    const s = runBlob(blob(code, bitmask), 100n, { ...memOpts, heapPointer: 0x4000000, strictVm: false });
+    expect(s.exit?.type).toBe(ExitReasonType.Panic); // trap
+    expect(s.registers[0]).toBe(0x4000000n);
+    expect((s.context as any).sparsePages.get(0x4000)[0x10]).toBe(0xAA);
+  });
 });

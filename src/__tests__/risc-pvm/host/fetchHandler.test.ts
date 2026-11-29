@@ -146,19 +146,16 @@ describe("ΩY fetch handler", () => {
     expect(st.registers[7]).toBe(NONE);
   });
 
-  it("write into code page -> page fault auto-mapped, ecalli retries", () => {
+  it("write into code page -> no page is mapped on demand, the call does not succeed", () => {
     const vec = Uint8Array.of(9, 9, 9);
     const env = makeHostEnv({ vectors: { programBlob: vec } });
     const CODE_ADDR = 0x00000;
     const blob = makeBlob(makeCode(FetchSel.ProgSerialized, CODE_ADDR), bitmask);
     const st = runBlob(blob, GAS, { env, heapPointer: HEAP_START + 0x10000, strictVm: false });
 
-    // With dynamic page mapping, the initial read-only code page triggers a page
-    // fault on write. The page is auto-mapped as RW and the ecalli retries.
-    // After retry, r7 contains the vector length (indicating success).
-    // Note: Writing to address 0 overwrites the code, so the retry may execute
-    // different instructions. Just verify the VM terminates without crashing.
-    expect(st.exit?.type).toBeDefined();
+    // GP A.7-A.8: address 0 is inaccessible, so the write cannot succeed and the VM stops
+    expect([ExitReasonType.Panic, ExitReasonType.PageFault]).toContain(st.exit?.type);
+    expect(st.registers[7]).not.toBe(BigInt(vec.length));
   });
 
   // GP B.5 ΩY in accumulate: 14 -> E(↕i), 15 -> E(i[φ11]) if φ11 < |i|, else NONE

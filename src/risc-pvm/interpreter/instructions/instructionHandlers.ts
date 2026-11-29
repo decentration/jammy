@@ -394,7 +394,7 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
     // (context.heapEnd, which is only the initial RAM image size).
     const heapEnd = stackStart;
     // Beyond this size we don't materialise a flat memory array; heap pages above it are
-    // served lazily by the sparse-page / page-fault path. Keeps huge heaps from OOMing.
+    // served by sparse pages. Keeps huge heaps from OOMing.
     const FLAT_HEAP_CAP = 64 * 1024 * 1024; // 64 MiB
 
     const newHeapPointer = heapPointer + requestedSize;
@@ -405,7 +405,7 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
     }
 
     // Dynamically grow the flat memory array, but only up to FLAT_HEAP_CAP. Above that,
-    // access is handled by sparse pages (helpers + runBlob page-fault handler).
+    // access is handled by sparse pages (helpers).
     let memory = state.memory;
     if (newHeapPointer > memory.length && memory.length < FLAT_HEAP_CAP) {
         const target = Math.min(newHeapPointer, FLAT_HEAP_CAP);
@@ -418,13 +418,13 @@ const sbrkHandler: ExecutionHandler = (state, [rD, rA]) => {
         memory = grown;
     }
 
-    // Mark pages read/write in the pageTable, but only within the flat region — pages above
-    // FLAT_HEAP_CAP are auto-mapped on first access by the page-fault handler.
+    // GP sbrk: N_{x...+φA} ⊆ V*_µ′ — every page of the new range becomes writable; pages above
+    // FLAT_HEAP_CAP are backed by sparse pages
     const PAGE_SIZE = 4096;
     const pageTable = state.context?.pageTable;
     if (pageTable && requestedSize > 0) {
         const oldPageEnd = Math.ceil(heapPointer / PAGE_SIZE);
-        const newPageEnd = Math.min(Math.ceil(newHeapPointer / PAGE_SIZE), Math.ceil(FLAT_HEAP_CAP / PAGE_SIZE));
+        const newPageEnd = Math.ceil(newHeapPointer / PAGE_SIZE);
         while (pageTable.length <= newPageEnd) {
             pageTable.push(undefined as any);
         }

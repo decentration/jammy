@@ -1,5 +1,4 @@
 import { computeBasicBlockStarts } from "./computeBasicBlockStarts";
-import { GAS_PER_INSTRUCTION, GAS_HOST_CALL } from "./consts";
 import { deblob } from "./deblob";
 import { executeSingleStep } from "./executeSingleStep";
 import { InterpreterState, ExitReasonType, ExitReason } from "./types";
@@ -318,40 +317,8 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
   // Return initial state without running the loop (for step-by-step comparison tools)
   if (opts.initOnly) return state;
 
-  // PVM execution loop — GP A.9
-  // Page faults on heap/data pages are resolved by mapping the page and retrying.
-  // This implements the F mutator from GP B.12 for accumulate invocations.
-  const handlePageFault = (): boolean => {
-    if (state.exit?.type !== ExitReasonType.PageFault || state.exit.detail === undefined) return false;
-    const faultPage = Number(state.exit.detail);
-    const faultAddr = faultPage * ZP;
-    const IO_PAGE_START = IO_BASE >>> 12;
-    const IO_PAGE_END = (IO_BASE + IO_SIZE - 1) >>> 12;
-    if (faultPage >= IO_PAGE_START && faultPage <= IO_PAGE_END) return false; // IO faults not auto-mapped
-    if (faultAddr < ZZ) return false; // GP A.7: the init guard zone (0..ZZ-1) is unmappable — hard fault
-    if (faultAddr >= (state.context?.stackStart ?? 0xFEFDE000)) return false; // above stack
-    const pt = state.context?.pageTable;
-    if (!pt) return false;
-    if (pt[faultPage]?.read) return false; // GP A.8: read-only page — a write is a genuine fault
-    // Map the faulted page
-    while (pt.length <= faultPage) pt.push(undefined as any);
-    pt[faultPage] = { read: true, write: true };
-    // Grow flat memory or use sparse pages
-    const neededSize = (faultPage + 1) * ZP;
-    if (neededSize > state.memory.length) {
-      if (neededSize <= 64 * 1024 * 1024) {
-        const grown = new Uint8Array(neededSize);
-        grown.set(state.memory);
-        state = { ...state, memory: grown };
-      } else {
-        const sp = (state.context as any).sparsePages as Map<number, Uint8Array>;
-        if (!sp.has(faultPage)) sp.set(faultPage, new Uint8Array(ZP));
-      }
-    }
-    state = { ...state, exit: { type: ExitReasonType.Continue } };
-    return true;
-  };
-
+  // PVM execution loop — GP A.9. An access to an inaccessible address faults (GP A.7-A.8) and
+  // ends the run; nothing maps pages on demand: memory is the A.42 layout plus sbrk growth.
   const _PERF = process.env.JAM_PERF === "1";
   let _steps = 0;
   const _t0 = _PERF ? Date.now() : 0;
@@ -362,30 +329,6 @@ export function runBlob(blob: Uint8Array, initialGas: Gas, opts: RunBlobOpts = {
     if (state.exit?.type === ExitReasonType.HostCall) {
       state = host(state, env);
       if (state.exit?.type === ExitReasonType.Continue) continue;
-      // Host call may have returned a page fault — try to resolve it.
-      // The faulting attempt already charged BOTH the ecalli instruction base
-      // (GAS_PER_INSTRUCTION, in executeSingleStep) AND the host-call base
-      // (GAS_HOST_CALL, in dispatchHostCall) before faulting; on retry both are
-      // charged again. These faults are our lazy-memory artifact (GP's memory is
-      // materialized, so it never faults here and charges the call only once), so
-      // refund both to charge the call exactly once — mirrors the instruction-fault
-      // refund below. Keeps the GasHostCall (ΩG) remaining-gas value GP-exact, which
-      // the fuzzy-service folds into its PRNG seed.
-      if (handlePageFault()) {
-        state = { ...state, gas: state.gas + GAS_PER_INSTRUCTION + GAS_HOST_CALL };
-        continue;
-      }
-    }
-
-    // Handle page faults from regular instructions
-    if (state.exit?.type === ExitReasonType.PageFault) {
-      if (handlePageFault()) {
-        // The faulting instruction already had its base gas deducted; it re-executes
-        // on retry and is charged again, so refund the base cost to charge it only once.
-        state = { ...state, gas: state.gas + GAS_PER_INSTRUCTION };
-        continue;
-      }
-      // Unmappable page faults break out of the loop
     }
   }
   if (_PERF) {

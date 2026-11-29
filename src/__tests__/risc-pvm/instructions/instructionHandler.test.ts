@@ -15,6 +15,7 @@ const MEM_OPTS = {
   memSize  : 0x40000, // 256 KiB -> 4x64 KiB pages
   heapStart: 0x30000, // page-3 is RW 
   heapEnd  : 0x38000, // 
+  heapPointer: 0x38000, // GP A.42: heap pages are mapped up to the heap pointer, nothing on demand
   strictVm : false,   // Allow Panic exit for trap instruction tests
 };
 
@@ -1169,6 +1170,7 @@ describe("Instruction execution tests", () => {
           memSize  : 0x40000, // 256 KiB -> 4 pages
           heapStart: 0x30000, // page 3
           heapEnd  : 0x38000,
+          heapPointer: 0x38000, // heap mapped up to the heap pointer (GP A.42)
           strictVm : false,   // Allow Panic exit
         });
 
