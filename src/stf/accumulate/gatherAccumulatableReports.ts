@@ -28,8 +28,11 @@ export function gatherAccumulatableReports(
     //        report still accumulates AFTER R! (this was the bug — it was pulled ahead of R!).
     const Rbang: ReadyRecord[] = [];
     const queue: ReadyRecord[] = [];
-    // ω (existing pending queue) comes first within q
-    for (const sub of state.ready_queue) queue.push(...sub);
+    // ω (existing pending queue) comes first within q, read from bucket m = τ′ mod E:
+    // q = E(ω_{m...} ⌢ ω_{...m} ⌢ RQ, P(R!)) (GP 12.10, 12.12)
+    const E = readyQueue.length;
+    const m = slot % E;
+    for (let i = 0; i < E; i++) queue.push(...readyQueue[(m + i) % E]);
     const omegaLength = queue.length;
     // partition new reports R into R! / RQ
     for (const rep of inputReports) {

@@ -58,4 +58,38 @@ describe("Accumulate STF - accumulation rounds", () => {
     expect(bucket[0].dependencies).toEqual([]);
     expect(postState.ready_queue.flat().length).toBe(1);
   }, 300000);
+
+  it("reads the ready queue from bucket m = τ′ mod E onwards (GP 12.10, 12.12)", async () => {
+    const vector = JSON.parse(fs.readFileSync(vectorPath, "utf8"));
+    const preState = deepConvertHexToBytes(vector.pre_state);
+    const g = computeBlockGasLimit(preState);
+    const hex = (b: number) => "0x" + b.toString(16).padStart(2, "0").repeat(32);
+    const report = (hash: number, gas: bigint, prereqs: number[]) => {
+      const r = JSON.parse(JSON.stringify(vector.input.reports[0]));
+      r.package_spec.hash = hex(hash);
+      r.context.prerequisites = prereqs.map(hex);
+      r.results[0].accumulate_gas = gas.toString();
+      const x = deepConvertHexToBytes(r);
+      for (const d of x.results) d.accumulate_gas = BigInt(d.accumulate_gas);
+      return x;
+    };
+    const queued = (hash: number) =>
+      ({ report: report(hash, g - 1n, [0xaa]), dependencies: [deepConvertHexToBytes(hex(0xaa))] });
+
+    const m = vector.input.slot % EPOCH_LENGTH;
+    const before = (m + EPOCH_LENGTH - 1) % EPOCH_LENGTH; // last bucket read in q
+    const after = (m + 1) % EPOCH_LENGTH;                 // second bucket read in q
+    // both wait on A; only one of them fits after A
+    preState.ready_queue[before] = [queued(0xf1)];
+    preState.ready_queue[after] = [queued(0xf2)];
+
+    const input = { slot: vector.input.slot, reports: [report(0xaa, 1n, [])] };
+    const { postState } = await applyAccumulateStf(preState, input);
+
+    // R∗ = [A, 0xf2.., 0xf1..]: the report in bucket m+1 precedes the one in bucket m−1
+    expect(postState.accumulated[EPOCH_LENGTH - 1].map((h: Uint8Array) => toHex(h))).toEqual([hex(0xaa), hex(0xf2)]);
+    expect(postState.ready_queue[before].map((r: any) => toHex(r.report.package_spec.hash))).toEqual([hex(0xf1)]);
+    expect(postState.ready_queue[before][0].dependencies).toEqual([]);
+    expect(postState.ready_queue.flat().length).toBe(1);
+  }, 300000);
 });
