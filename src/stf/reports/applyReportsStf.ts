@@ -248,14 +248,11 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 
-    // existence (11.35): ∃h ∈ A : h_T = x_t ∧ H(h) = x_l, checked against the
-    // retained ancestor headers when they are supplied; otherwise only the
-    // recent blocks history can be consulted
-    const hasLuHeader = input.ancestry
-      ? inAncestry(input.ancestry, Number(lookupSlot), lookupHash)
-      : history.some(b => arrayEqual(b.header_hash, lookupHash));
-
-    if (!hasLuHeader) {
+    // existence (11.35): ∃h ∈ A : h_T = x_t ∧ H(h) = x_l. A is the ancestor
+    // set (GP 5.3), which the recent blocks history β does not stand in for, so
+    // the check runs only when the retained ancestor headers are supplied and
+    // is skipped otherwise; the age bound (11.34) above applies either way
+    if (input.ancestry && !inAncestry(input.ancestry, Number(lookupSlot), lookupHash)) {
       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 

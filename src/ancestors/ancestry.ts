@@ -1,4 +1,4 @@
-import { arrayEqual } from "../utils";
+import { arrayEqual, toHex } from "../utils";
 import { AncestorItem } from "./types";
 
 /**
@@ -15,17 +15,20 @@ function keepLast(items: AncestorItem[], max: number): AncestorItem[] {
   return max > 0 && sorted.length > max ? sorted.slice(sorted.length - max) : sorted;
 }
 
-function sameItem(a: AncestorItem, b: AncestorItem): boolean {
-  return a.slot === b.slot && arrayEqual(a.header_hash, b.header_hash);
-}
-
 /**
  * Ancestry at the start of a session: the supplied list plus the initial
- * header itself, which is the parent of the first imported block.
+ * header itself, which is the parent of the first imported block. A header
+ * listed more than once is kept once, so it fills only one of the L places.
  */
 export function initAncestry(supplied: AncestorItem[], head: AncestorItem, max: number): AncestorItem[] {
-  const items = supplied.map(a => ({ slot: a.slot, header_hash: a.header_hash.slice() }));
-  if (!items.some(a => sameItem(a, head))) items.push({ slot: head.slot, header_hash: head.header_hash.slice() });
+  const items: AncestorItem[] = [];
+  const seen = new Set<string>();
+  for (const a of [...supplied, head]) {
+    const key = `${a.slot}:${toHex(a.header_hash)}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    items.push({ slot: a.slot, header_hash: a.header_hash.slice() });
+  }
   return keepLast(items, max);
 }
 
