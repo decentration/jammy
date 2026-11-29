@@ -133,25 +133,6 @@ export const asBytes = (x: any): Uint8Array =>
 
 
 
-export function applyDeferredTransfers(state: AccumulateState, accumulatedOutputs: any[]) {
-  // GP 12.26-12.30: apply deferred transfers
-  // For each transfer, credit amount to destination service's balance.
-  // Source balance was already deducted during PVM execution (stagedAccount).
-  for (const ep of accumulatedOutputs) {
-    const transfers = ep.newTransfers ?? [];
-    for (const t of transfers) {
-      const dest = state.accounts.find(a => a.id === t.dest);
-      if (dest) {
-        const prevBal = dest.data.service.balance;
-        dest.data.service.balance = (BigInt(dest.data.service.balance) + BigInt(t.amount)) & 0xFFFFFFFFFFFFFFFFn;
-        if (process.env.JAM_DEBUG_ACC === "1") {
-          console.log(`[deferredTransfer] from=${t.src} to=${t.dest} amount=${t.amount} destBal: ${prevBal} → ${dest.data.service.balance}`);
-        }
-      }
-    }
-  }
-}
-
 export function integratePreimages(
   state: AccumulateState,
   ephemerals: AccumulateEphemeral[] = [],

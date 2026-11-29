@@ -76,6 +76,9 @@ export async function accumulateSingleService(
   const xferList = opts?.transfers ?? [];
   // On-transfer mode: deferred transfers present and no work items.
   const isOnTransfer = xferList.length > 0 && serviceItems.length === 0;
+  // GP B.9: ΨA runs on s = e except s_d[s]_b = e_d[s]_b + Σ_{r∈x} r_a, x the transfers of i;
+  // the credit exists only in this invocation's context and its posterior
+  const transferCredit = xferList.reduce((sum, t) => sum + BigInt(t.amount), 0n);
   const callId = debugAccCallId++;
   if (process.env.JAM_DEBUG_ACC === "1") {
     console.log(`[acc:call] id=${callId} svc=${serviceId} slot=${slot} items=${serviceItems.length}`);
@@ -288,7 +291,9 @@ export async function accumulateSingleService(
         const hex = String(s.code_hash);
         return BigInt(hex.startsWith('0x') ? hex : '0x' + hex);
       })(),
-      balance: BigInt(s.balance ?? 0),
+      balance: acct.id === serviceId
+        ? BigInt.asUintN(64, BigInt(s.balance ?? 0) + transferCredit)
+        : BigInt(s.balance ?? 0),
       gasAccumulate: BigInt(s.min_item_gas ?? 0),
       gasOnTransfer: BigInt(s.min_memo_gas ?? 0),
       cores: new Uint8Array(32),
@@ -505,6 +510,7 @@ export async function accumulateSingleService(
       // GP 12.29: N(s) counts the work digests regardless of gas — without this the
       // caller's `?? 1` under-counted multi-item zero-gas aggregates.
       itemCount: serviceItems.length,
+      transferCredit,
     };
   }
 
@@ -562,6 +568,7 @@ export async function accumulateSingleService(
       storageInsertCount: 0,
       storageValueBytesDelta: 0,
       thresholdBalanceDelta: 0n,
+      transferCredit,         // B.9: c = ∅ still yields e = s, which carries the credit
     };
   }
 
@@ -789,6 +796,7 @@ export async function accumulateSingleService(
     storageInsertCount,
     storageValueBytesDelta,
     thresholdBalanceDelta,  //  9.8
+    transferCredit,
     // Collect deleted service IDs from eject handler
     deletedServices: Array.from(
       (env.acc?.allocator?.env as any)?.deleted ?? new Set<number>()
@@ -893,6 +901,7 @@ export async function accumulateSingleService(
       storageInsertCount: 0,
       storageValueBytesDelta: 0,
       thresholdBalanceDelta: 0n,
+      transferCredit,       // y starts as I(s, s), so the credit survives the collapse
       deletedServices: [],
       stagedAccountUpdates: undefined,
       accumulationOutput: undefined,

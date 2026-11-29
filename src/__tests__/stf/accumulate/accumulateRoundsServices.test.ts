@@ -5,6 +5,8 @@ import { accumulateSingleService } from "../../../stf/accumulate/accumulateSingl
 import { runServicePvm } from "../../../stf/accumulate/helpers/runServicePvm";
 import { deepConvertHexToBytes } from "../../../codecs";
 import { CHAIN_TYPE, JAM_TEST_VECTORS } from "../../../consts";
+import { getStagedOnly } from "../../../risc-pvm/interpreter/host/handlers/accumulate/helpers";
+import { ExitReasonType } from "../../../risc-pvm/interpreter/types";
 
 // ∆1 is replaced by a scripted stand-in so the tests only exercise the ∆+/∆∗ wiring
 jest.mock("../../../stf/accumulate/accumulateSingleService");
@@ -121,5 +123,55 @@ describe("Accumulate STF - ∆+ round wiring", () => {
     const stats = postState.statistics.find((s: any) => s.id === SERVICE);
     expect(stats?.record.accumulate_count).toBe(0);
     expect(stats?.record.accumulate_gas_used).toBe(2n);
+  });
+
+  describe("deferred-transfer credit is local to the recipient's invocation (GP B.9)", () => {
+    const RECIPIENT = 2000;
+    const OTHER = 3000;
+    // round 1: SERVICE sends 100 to RECIPIENT and 0 to OTHER, so both run in round 2
+    const setup = () => {
+      const preState = deepConvertHexToBytes(vector.pre_state);
+      for (const id of [RECIPIENT, OTHER]) preState.accounts.push({ ...structuredClone(preState.accounts[0]), id });
+      const actual = jest.requireActual("../../../stf/accumulate/accumulateSingleService");
+      mockedDelta1.mockImplementation(actual.accumulateSingleService);
+      const before = BigInt(preState.accounts.find((a: any) => a.id === RECIPIENT).data.service.balance);
+      return { preState, before };
+    };
+    const sendRound1 = (sid: number, opts: any) => {
+      if (sid !== SERVICE) return false;
+      opts.env.acc.allocator.transfers = [RECIPIENT, OTHER].map(to => ({
+        from: BigInt(SERVICE), to: BigInt(to), amount: to === RECIPIENT ? 100n : 0n, gasLimit: 10n, memo: new Uint8Array(128),
+      }));
+      return true;
+    };
+    const halt = (opts: any) => ({ exit: { type: ExitReasonType.Halt }, gas: opts.gas, registers: new Array(13).fill(0n) }) as any;
+
+    it("another service sees the pre-credit balance, the recipient sees and keeps the credit", async () => {
+      const { preState, before } = setup();
+      const seen = new Map<number, bigint>();
+      mockedPvm.mockImplementation(((_state: any, sid: number, opts: any) => {
+        if (!sendRound1(sid, opts)) seen.set(sid, getStagedOnly(opts.env, BigInt(RECIPIENT))!.balance);
+        return halt(opts);
+      }) as any);
+
+      const { postState } = await applyAccumulateStf(preState, makeInput([reportFor(0xaa, SERVICE, 10)]));
+
+      expect(seen.get(OTHER)).toBe(before);           // `info` on the recipient, same round
+      expect(seen.get(RECIPIENT)).toBe(before + 100n); // the recipient's own context
+      expect(BigInt(postState.accounts.find((a: any) => a.id === RECIPIENT)!.data.service.balance)).toBe(before + 100n);
+    });
+
+    it("a recipient without code still receives the credit (c = ∅ yields e = s)", async () => {
+      const { preState, before } = setup();
+      mockedPvm.mockImplementation(((_state: any, sid: number, opts: any) => {
+        if (sendRound1(sid, opts)) return halt(opts);
+        if (sid === RECIPIENT) throw new Error("no code");
+        return halt(opts);
+      }) as any);
+
+      const { postState } = await applyAccumulateStf(preState, makeInput([reportFor(0xaa, SERVICE, 10)]));
+
+      expect(BigInt(postState.accounts.find((a: any) => a.id === RECIPIENT)!.data.service.balance)).toBe(before + 100n);
+    });
   });
 });

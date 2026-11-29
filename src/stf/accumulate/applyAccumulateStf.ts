@@ -3,7 +3,7 @@ import { compareBytes, toHex } from "../../utils";
 import { AccumulateState, AccumulateInput, AccumulateOutput, Reports, AccumulatedQueueItem, AccumulatedQueue, SingleReportItem, ReadyRecord, ReadyQueueItem, ReadyQueue, WorkPackageHash, ServicesStatistics, AccumulateEphemeral, } from "./types";
 import { EPOCH_LENGTH, VALIDATOR_COUNT } from "../../consts";
 import { ValidatorsInfoCodec } from "../../codecs";
-import { computeBlockGasLimit, applyDeferredTransfers, integratePreimages, gasBookeeping, editQueue, rotateAccumulated, updateReadyQueue } from "./helpers";
+import { computeBlockGasLimit, integratePreimages, gasBookeeping, editQueue, rotateAccumulated, updateReadyQueue } from "./helpers";
 import { accumulateAcceptedReports } from "./accumulateAcceptedReports";
 import { accumulateSingleService } from "./accumulateSingleService";
 import { chunkAccumulatableReportsByGas } from "./chunkAccumulatableReportByGas";
@@ -100,13 +100,8 @@ export async function applyAccumulateStf(
     // n = |t| + i + |f| = 0 => done (GP 12.18)
     if (acceptedReports.length === 0 && pendingTransfers.length === 0 && freeAccumulation.length === 0) break;
 
-    // Credit every recipient of this round's transfers before any invocation (GP B.9 ΨA)
+    // Each recipient is credited inside its own ∆1 invocation only (GP B.9 ΨA)
     const roundTransfers = pendingTransfers;
-    if (roundTransfers.length) applyDeferredTransfers(postState, [{ newTransfers: roundTransfers }]);
-
-
-
-
     // 5b) accumulate them 12.17
     const { accumulatedOutputs: batchResults, newlyAccumulatedHashes, totalActualGasUsed } = await accumulateAcceptedReports(
       postState,

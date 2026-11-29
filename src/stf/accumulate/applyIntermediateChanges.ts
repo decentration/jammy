@@ -264,6 +264,12 @@ export function applyIntermediateChanges(
 
   // 4) Apply staged account updates (balance for existing, full account for NEW-created)
   for (const ep of ephemerals) {
+    // GP B.9, 12.17: s's posterior is its own context, which starts from the transfer-credited
+    // balance; a staged self-account already carries it, otherwise add it here
+    if (ep.transferCredit && !ep.stagedAccountUpdates?.has(ep.serviceId)) {
+      const self = state.accounts.find(a => a.id === ep.serviceId);
+      if (self) self.data.service.balance = BigInt.asUintN(64, BigInt(self.data.service.balance) + ep.transferCredit);
+    }
     if (ep.stagedAccountUpdates) {
       for (const [sid, acct] of ep.stagedAccountUpdates.entries()) {
         const existing = state.accounts.find(a => a.id === sid);

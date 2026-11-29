@@ -108,8 +108,9 @@ export async function accumulateAcceptedReports(
       { transfers: xfers, freeGas: freeGas.get(serviceId) },
     );
 
-    // no code and no items: u = 0 and N = 0, so not in S (GP 12.29); the credit is kept
-    if ((ep as any).codeUnavailable && agg.items.length === 0) continue;
+    // no code and no items: u = 0 and N = 0, so not in S (GP 12.29); its posterior e = s
+    // still carries the transfer credit (GP B.9)
+    if ((ep as any).codeUnavailable && agg.items.length === 0 && !ep.transferCredit) continue;
     outputs.push(ep);
     totalActualGasUsed += (ep.actualGasUsed ?? 0n);
   }

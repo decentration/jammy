@@ -169,6 +169,7 @@ export interface AccumulateEphemeral {
     storageInsertCount?: number;     // Number of writes to NEW keys (vs updates to existing)
     storageValueBytesDelta?: number; // Net change in storage value bytes (positive = growth)
     thresholdBalanceDelta?: bigint;  // 9.8 for protocol overhead
+    transferCredit?: bigint;         // Σ t_a of i^T, credited to s in its own context only (GP B.9)
     deletedServices?: number[];      // Service IDs removed via eject
     // Staged ServiceAccount deltas: balance for existing accounts, plus gasAccumulate/
     // gasOnTransfer/rootCodeHash (ΩU upgrade) and full account fields for NEW-created ones.
