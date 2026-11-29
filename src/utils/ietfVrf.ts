@@ -92,7 +92,11 @@ function decode(b: Uint8Array): Pt | null {
   const r = sqrt(md((1n - y2) * inv(den)));
   if (r === null) return null;
   const [lo, hi] = r <= P - r ? [r, md(-r)] : [md(-r), r];
-  return fromAffine(neg_x ? hi : lo, y);
+  const pt = fromAffine(neg_x ? hi : lo, y);
+  // string_to_point outputs INVALID unless the point is in G, the prime-order subgroup
+  // (suite Bandersnatch_SHA-512_ELL2, cofactor 4): require R·pt = identity
+  const rp = mul(pt, R);
+  return rp.x === 0n && rp.y === rp.z ? pt : null;
 }
 
 const concat = (...a: Uint8Array[]): Uint8Array => {
