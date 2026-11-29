@@ -10,6 +10,7 @@ import { superPeaks } from "../../mmr/superPeaks";
 import { getPermutationSeed } from "../../shuffle";
 import { isPrevRotationInSameEpoch,isWithinOneRotation, rotatePermutation, whichRotation } from "../../shuffle/utils";
 import { updateStatistics } from "./updateStatistics";
+import { inAncestry } from "../../ancestors/ancestry";
 
 /** 
  * applyReportsStf:
@@ -247,7 +248,12 @@ Promise<{ output: ReportsOutput; postState: ReportsState; }> {
       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };
     }
 
-    const hasLuHeader =history.some(b => arrayEqual(b.header_hash, lookupHash));
+    // existence (11.35): ∃h ∈ A : h_T = x_t ∧ H(h) = x_l, checked against the
+    // retained ancestor headers when they are supplied; otherwise only the
+    // recent blocks history can be consulted
+    const hasLuHeader = input.ancestry
+      ? inAncestry(input.ancestry, Number(lookupSlot), lookupHash)
+      : history.some(b => arrayEqual(b.header_hash, lookupHash));
 
     if (!hasLuHeader) {
       return { output: { err: ErrorCode.LOOKUP_ANCHOR_NOT_RECENT }, postState: preState };

@@ -1,11 +1,14 @@
 import { AvailAssignment, CoresActivityRecord, Ed25519Public, Guarantee, SegmentItem, ServicesStatisticsMapEntry } from "../../types/types";
 import { WorkReportHash } from "../accumulate/types";
 import { RecentBlocks, ServiceItem, ValidatorInfo } from "../types";
+import { AncestorItem } from "../../ancestors/types";
 
 export interface ReportsInput { 
     guarantees: Guarantee[], 
     slot: number,
     known_packages:  WorkReportHash[],
+    // retained ancestor headers A (GP 5.3), off-chain; absent when not available
+    ancestry?: AncestorItem[],
 }
 
 export type ReportsOutput = 

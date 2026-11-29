@@ -41,11 +41,16 @@ import { stateToBlockState, blockStateToState, blockToBlockInput } from './state
 import { validateHeaderPrior, validateHeaderAuthor, validateHeaderEpochMark } from '../stf/validateHeader';
 import { HeaderCodec } from '../codecs/HeaderCodec';
 import { hash } from '../utils/crypto';
+import { AncestorItem } from '../ancestors/types';
+import { initAncestry, extendAncestry } from '../ancestors/ancestry';
+import { LOOKUP_ANCHOR_MAX_AGE } from '../consts';
 
 // App identity
 const APP_NAME = 'jammy';
 const APP_VERSION = { major: 0, minor: 1, patch: 0 };
 const JAM_VERSION = { major: 0, minor: 7, patch: 2 };
+// Features this target supports
+const SUPPORTED_FEATURES = FEATURE_ANCESTRY | FEATURE_FORKS;
 
 interface SessionState {
   // Negotiated features (bitwise AND of both peers)
@@ -60,6 +65,8 @@ interface SessionState {
   headHash: Uint8Array | null;
   // The head's parent, so a sibling of the head can be imported (simple forking)
   parent: ParentSnapshot | null;
+  // Last L ancestor headers of the head, the head included (GP 5.3)
+  ancestry: AncestorItem[];
 }
 
 // Held only as serialized KVs (own copies); the State is rebuilt from them on use
@@ -67,6 +74,7 @@ interface ParentSnapshot {
   kvs: [Uint8Array, Uint8Array][];
   stateRoot: Uint8Array;
   headHash: Uint8Array;
+  ancestry: AncestorItem[];
 }
 
 function copyKvs(kvs: [Uint8Array, Uint8Array][]): [Uint8Array, Uint8Array][] {
@@ -84,6 +92,7 @@ function handleConnection(socket: net.Socket): void {
     stateRoot: null,
     headHash: null,
     parent: null,
+    ancestry: [],
   };
 
   let buffer = new Uint8Array(0);
@@ -156,8 +165,8 @@ async function handleMessage(session: SessionState, msg: FuzzerMessage): Promise
 }
 
 function handlePeerInfo(session: SessionState, remote: PeerInfo): Uint8Array {
-  // Negotiate features via bitwise AND
-  session.features = remote.fuzz_features & (FEATURE_ANCESTRY | FEATURE_FORKS);
+  // Session features are the bitwise AND of both peers' features
+  session.features = remote.fuzz_features & SUPPORTED_FEATURES;
 
   console.log(`[fuzzer] Handshake with ${remote.app_name} v${remote.app_version.major}.${remote.app_version.minor}.${remote.app_version.patch}`);
   console.log(`[fuzzer] JAM version: ${remote.jam_version.major}.${remote.jam_version.minor}.${remote.jam_version.patch}`);
@@ -165,7 +174,7 @@ function handlePeerInfo(session: SessionState, remote: PeerInfo): Uint8Array {
 
   return encodePeerInfo({
     fuzz_version: remote.fuzz_version,
-    fuzz_features: session.features,
+    fuzz_features: SUPPORTED_FEATURES,
     jam_version: JAM_VERSION,
     app_version: APP_VERSION,
     app_name: APP_NAME,
@@ -195,6 +204,10 @@ function handleInitialize(
   session.stateRoot = root;
   session.headHash = hash(HeaderCodec.enc(init.header));
   session.parent = null;
+  // The supplied ancestry (empty unless feature-ancestry is negotiated) plus the initial header
+  session.ancestry = (session.features & FEATURE_ANCESTRY)
+    ? initAncestry(init.ancestry, { slot: init.header.slot, header_hash: session.headHash }, LOOKUP_ANCHOR_MAX_AGE)
+    : [];
 
   console.log(`[fuzzer] State root: ${toHex(root)}`);
   return encodeStateRoot(root);
@@ -221,6 +234,9 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     const preState = onParent ? deserializeState(copyKvs(parent.kvs)) : session.state;
     const preRoot = onParent ? parent.stateRoot : session.stateRoot;
     const preHash = onParent ? parent.headHash : session.headHash;
+    const preAncestry = onParent ? parent.ancestry : session.ancestry;
+    // The lookup-anchor ancestry check (GP 11.35) only runs with feature-ancestry
+    const ancestry = (session.features & FEATURE_ANCESTRY) ? preAncestry : undefined;
 
     // Convert State → BlockState for STF processing
     const blockState = stateToBlockState(preState);
@@ -230,7 +246,7 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
     if (priorInvalid) return reject(priorInvalid);
 
     // Run all 9 STFs in GP order
-    const result = await applyBlockStf(blockState, blockInput);
+    const result = await applyBlockStf(blockState, blockInput, ancestry);
 
     const authorInvalid = validateHeaderAuthor(block.header, result.postState);
     if (authorInvalid) return reject(authorInvalid);
@@ -260,12 +276,16 @@ async function handleImportBlock(session: SessionState, block: Block): Promise<U
 
     // A block on the head makes the old head the parent; a sibling keeps the parent
     if (!onParent && (session.features & FEATURE_FORKS) && preHash) {
-      session.parent = { kvs: copyKvs(session.kvs), stateRoot: preRoot, headHash: preHash };
+      session.parent = { kvs: copyKvs(session.kvs), stateRoot: preRoot, headHash: preHash, ancestry: session.ancestry };
     }
     session.state = state;
     session.kvs = kvs;
     session.stateRoot = root;
     session.headHash = headHash;
+    // The ancestry follows the chain of the imported block, so a replaced sibling drops out
+    session.ancestry = ancestry
+      ? extendAncestry(preAncestry, { slot: block.header.slot, header_hash: headHash }, LOOKUP_ANCHOR_MAX_AGE)
+      : [];
 
     console.log(`[fuzzer] Post-block state root: ${toHex(root)}`);
     return encodeStateRoot(root);

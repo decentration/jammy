@@ -44,6 +44,7 @@ import { concatAll } from '../codecs/utils';
 import { makeStateKey } from '../state/serialization/key';
 import { u32 } from 'scale-ts';
 import { WG } from '../risc-pvm/interpreter/host/consts';
+import { AncestorItem } from '../ancestors/types';
 
 // Full block state — Each STF expects a subset of these fields as its preState.
 export interface BlockState {
@@ -125,6 +126,8 @@ export interface BlockStfResult {
 export async function applyBlockStf(
   preState: BlockState,
   block: BlockInput,
+  // retained ancestor headers A of the block (GP 5.3), when available off-chain
+  ancestry?: AncestorItem[],
 ): Promise<BlockStfResult> {
   const state = structuredClone(preState);
   const { header, extrinsic } = block;
@@ -297,6 +300,7 @@ export async function applyBlockStf(
     guarantees: extrinsic.guarantees,
     slot: header.slot,
     known_packages: [], // TODO: derive from state
+    ancestry,
   };
   const reportsResult = await applyReportsStf(reportsPreState, reportsInput);
   if (process.env.JAM_DEBUG_REPORTS === "1") console.log(`[reports] guarantees=${reportsInput.guarantees?.length ?? 0} output=${JSON.stringify(reportsResult.output)} slot=${header.slot}`);
